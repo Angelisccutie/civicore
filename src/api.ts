@@ -1,0 +1,31 @@
+import type { Action, CivicCase, Draft } from './cases';
+
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url,init);
+  const content = await response.json();
+  if (!response.ok) throw new Error(content.error || 'The request failed.');
+  return content;
+}
+
+export const getCases = () => json<CivicCase[]>('/api/reports');
+export const createCase = (draft: Draft) => json<CivicCase>('/api/reports', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(draft)});
+export const changeCase = (issue: CivicCase, action: Action) => json<CivicCase>(`/api/reports/${issue.id}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...action,version:issue.version})});
+
+export async function uploadPhoto(file: File) {
+  if (file.size > 20 * 1024 * 1024) throw new Error('Choose a photo smaller than 20 MB.');
+  const image = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1,1152 / Math.max(image.width,image.height));
+  canvas.width = Math.max(1,Math.round(image.width * scale));
+  canvas.height = Math.max(1,Math.round(image.height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) { image.close(); throw new Error('This browser could not prepare the photo.'); }
+  context.fillStyle = '#ffffff';
+  context.fillRect(0,0,canvas.width,canvas.height);
+  context.drawImage(image,0,0,canvas.width,canvas.height);
+  image.close();
+  const blob = await new Promise<Blob|null>((resolve) => canvas.toBlob(resolve,'image/jpeg',.8));
+  if (!blob) throw new Error('The photo could not be prepared.');
+  const result = await json<{url:string}>('/api/photos',{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});
+  return result.url;
+}

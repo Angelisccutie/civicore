@@ -31,7 +31,7 @@ svg { flex-shrink: 0; }
   position: absolute;
   z-index: -2;
   inset: 27% 0 0;
-  background: url('/ward-road.webp') center 62% / cover no-repeat;
+  background: url('/bengaluru-road.webp') center 62% / cover no-repeat;
   mask-image: linear-gradient(transparent, #000 28%);
 }
 .hero-media video { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 62%; }
@@ -271,4 +271,61 @@ svg { flex-shrink: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: .001ms !important; }
+}
+
+/* Bengaluru explorer and assisted report */
+.hero-suggestion { display:flex; align-items:center; gap:6px; color:#593720; font-size:12px; font-weight:650; }
+.hero-media { filter:saturate(.80) sepia(.08); }
+.media-credit { padding:0 0 19px; color:#6d5e50; font-size:11px; }
+.media-credit a { text-decoration:underline; text-underline-offset:2px; }
+.city-section { padding-bottom:58px; }
+.cases-section { padding-top:48px; border-top:1px solid var(--line); }
+.real-map { display:grid; gap:8px; }
+.leaflet-host { min-height:270px; overflow:hidden; isolation:isolate; border:1px solid #dfd4c4; border-radius:15px; background:#eae4d7; }
+.map-explorer { border:1px solid var(--line); border-radius:23px; padding:13px; background:#fffefa; }
+.map-explorer .leaflet-host { min-height:clamp(350px,54vh,610px); }
+.leaflet-container { font-family:'Geist',sans-serif; }
+.leaflet-container a { color:#68503a; }
+.leaflet-container .leaflet-control-attribution { background:#fffdf4ed; max-width:100%; }
+.map-tools { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.ward-search { display:flex; align-items:center; min-width:0; width:min(100%,370px); border:1px solid #decebc; border-radius:12px; background:#f9f3ec; }
+.ward-search input { width:100%; min-width:0; padding:9px 3px 9px 12px; font-size:13px; }
+.ward-search button { display:grid; place-items:center; width:41px; align-self:stretch; flex-shrink:0; color:#724a32; }
+.map-reset { min-height:38px; padding:6px 11px; }
+.map-caption { flex-wrap:wrap; align-items:center; min-height:20px; margin-top:0; }
+.map-caption a { text-decoration:underline; text-underline-offset:2px; }
+.map-caption label { display:flex; align-items:center; gap:5px; }
+.map-caption input { accent-color:var(--clay); }
+.map-message { display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; }
+.corporations { display:grid; grid-template-columns:repeat(5,1fr); border:1px solid var(--line); border-radius:17px; margin-top:15px; overflow:hidden; }
+.corporations > div { display:grid; grid-template-columns:1fr auto; align-items:baseline; column-gap:5px; padding:12px 17px; background:#f7efe5; }
+.corporations > div + div { border-left:1px solid #e9ddcc; }
+.corporations span { grid-column:1/-1; color:#6a5543; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
+.corporations strong { width:max-content; font-size:clamp(22px,4vw,40px); line-height:1.08; font-weight:550; letter-spacing:-.06em; }
+.corporations small { color:var(--muted); font-size:11px; }
+.bengaluru-dialog { width:min(900px,calc(100% - 32px)); }
+.bengaluru-dialog .report-grid { grid-template-columns:1.25fr 1fr; gap:19px; }
+.bengaluru-dialog .leaflet-host { min-height:280px; }
+.location-result { display:flex; align-items:flex-start; gap:8px; min-height:44px; margin-top:9px; border-radius:12px; padding:9px 10px; background:#efe9de; font-size:13px; color:#533927; }
+.location-result small { display:block; margin-top:3px; color:#665746; }
+.location-invalid,.form-error { color:#832f21; background:#fae8df; }
+.form-error { display:block; margin:12px 0; border-radius:8px; padding:9px 12px; font-size:13px; }
+.assist-hint { display:flex; align-items:center; gap:5px; color:#71452c; margin-top:8px; font-size:12px; }
+.photo-tools { display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin-top:8px; }
+.photo-tools p { flex-basis:100%; font-size:11px; color:var(--muted); }
+.photo-tools .outline-button { min-height:33px; padding:4px 9px; font-size:12px; }
+.timeline time { display:block; color:#735e4c; font-size:11px; }
+.public-links { display:grid; gap:9px; margin-top:18px; }
+.public-links a { display:flex; justify-content:space-between; align-items:center; gap:8px 15px; flex-wrap:wrap; border:1px solid var(--line); border-radius:12px; padding:11px 13px; }
+.public-links a:hover { background:#f4e9dc; }
+.public-links span { display:flex; align-items:center; gap:5px; color:#744a31; font-size:13px; }
+@media(max-width:660px) {
+  .bengaluru-dialog .report-grid { grid-template-columns:1fr; }
+  .bengaluru-dialog .leaflet-host { min-height:215px; }
+  .hero-suggestion { display:none; }
+  .corporations > div { padding:9px 5px; grid-template-columns:1fr; text-align:center; }
+  .corporations strong { width:auto; }
+  .corporations span { font-size:9px; }
+  .map-reset span { display:none; }
+  .map-explorer { padding:8px; }
 }

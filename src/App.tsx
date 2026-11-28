@@ -1,329 +1,348 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowDownRight, ArrowLeftRight, ArrowRight, ArrowUpRight, Camera, Check, ChevronDown, CircleHelp, ClipboardList, Clock3, FileText, LocateFixed, MapPin, Menu, Pause, Play, Plus, Upload, X } from 'lucide-react';
+import { ArrowDown, ArrowDownRight, ArrowRight, ArrowUpRight, Camera, Check, ClipboardList, Clock3, FileText, Layers, MapPin, Menu, Pause, Play, Plus, Sparkles, Upload, X } from 'lucide-react';
 import WardMap from './Map';
-import { asset, categories, classify, departments, nearby, newCase, priority, readCases, sampleDescription, samplePin, updateCase, writeCases, type Category, type CivicCase } from './cases';
+import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
+import { distanceMeters, findWard, wardLabel, wardSource, type Point, type Wards } from './geo';
+import { changeCase, createCase, getCases, uploadPhoto } from './api';
+import { suggestPhoto, suggestText } from './assist';
 
-type View = 'Resident tracker' | 'Ward dashboard' | 'Public spending';
-const views: View[] = ['Resident tracker', 'Ward dashboard', 'Public spending'];
-const caseId = (index: number) => `WRD-42-${String(index + 1).padStart(3, '0')}`;
+type View = 'Resident tracker' | 'Ward dashboard' | 'Public records';
+const views: View[] = ['Resident tracker','Ward dashboard','Public records'];
+const asset = (file: string) => `${import.meta.env.BASE_URL}${file}`;
+const example = 'There’s a pothole near the junction on 100 Feet Road in Indiranagar.';
+const showDate = new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'});
+const citySources = {
+  boundaries: 'https://www.bbmp.gov.in/maps/',
+  government: 'https://gba.karnataka.gov.in/',
+  procurement: 'https://kppp.karnataka.gov.in/',
+  tender: 'https://gba.karnataka.gov.in/csr/TENDER%20DOCUMENT_TOWNPLANNING.pdf',
+  budget: 'https://updates.bbmpgov.in/v1/api/file/232239177681-BUDGET%20SPEECH%202025-26%20Final%20Copy%20-%20English.pdf',
+};
 
 export default function App() {
-  const [cases, setCases] = useState(readCases);
-  const [index, setIndex] = useState(0);
+  const [cases, setCases] = useState<CivicCase[]>([]);
+  const [selectedId, setSelectedId] = useState('');
   const [view, setView] = useState<View>('Resident tracker');
   const [description, setDescription] = useState('');
-  const [pin, setPin] = useState(samplePin);
+  const [title, setTitle] = useState<string>();
+  const [pin, setPin] = useState<Point>();
   const [categoryOverride, setCategoryOverride] = useState<Category>();
-  const [hazard, setHazard] = useState(false);
+  const [hazardOverride, setHazardOverride] = useState<boolean>();
   const [photo, setPhoto] = useState<File>();
   const [repairPhoto, setRepairPhoto] = useState<File>();
-  const [confirmationPhoto, setConfirmationPhoto] = useState<File>();
-  const [confirmationHazard, setConfirmationHazard] = useState(false);
-  const [details, setDetails] = useState('');
+  const [wards, setWards] = useState<Wards>();
+  const [boundaryError, setBoundaryError] = useState(false);
+  const [loadingCases, setLoadingCases] = useState(true);
+  const [caseError, setCaseError] = useState('');
+  const [reportError, setReportError] = useState('');
   const [notice, setNotice] = useState('');
+  const [details, setDetails] = useState('');
+  const [pending, setPending] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [photoMessage, setPhotoMessage] = useState('');
   const [showMenu, setShowMenu] = useState(false);
-  const [playing, setPlaying] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [filters, setFilters] = useState('Project');
-  const reportDialog = useRef<HTMLDialogElement>(null);
-  const reportFile = useRef<HTMLInputElement>(null);
+  const [playing, setPlaying] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
-  const issue = cases[index];
-  const ranking = issue && priority(issue);
-  const category = categoryOverride ?? classify(description);
-  const duplicate = description.trim() ? cases.findIndex((item) => (
-    item.status !== 'Resolved' && item.category === category && nearby(item.pin, pin) &&
-    (category !== 'Other' || item.description.toLowerCase() === description.trim().toLowerCase())
-  )) : -1;
-  const hasSuggestedRecord = issue?.category === 'Roads' && nearby(issue.pin, samplePin);
-  const queue = cases.map((item, caseIndex) => ({ item, caseIndex, rank: priority(item) }))
-    .sort((a, b) => Number(a.item.status === 'Resolved') - Number(b.item.status === 'Resolved') || b.rank.score - a.rank.score);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const newestPhoto = useRef<File | undefined>(undefined);
 
-  useEffect(() => writeCases(cases), [cases]);
+  const issue = cases.find(({id}) => id === selectedId) ?? cases[0];
+  const suggestion = suggestText(description);
+  const category = categoryOverride ?? suggestion.category;
+  const hazard = hazardOverride ?? false;
+  const ward = findWard(wards,pin);
+  const duplicate = pin && category !== 'Other' && cases.find((item) => item.status !== 'Resolved' && item.category === category && distanceMeters(item.pin,pin) < 75);
+  const queue = [...cases].sort((a,b) => Number(a.status === 'Resolved') - Number(b.status === 'Resolved') || priority(b).score - priority(a).score);
+  const corporations = ['Central','East','North','South','West'].map((name) => [name,wards?.features.filter(({properties}) => properties.corporation === name).length] as const);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(asset('bengaluru-wards.geojson'),{signal:controller.signal}).then(async (response) => {
+      if (!response.ok) throw new Error('Boundaries not available');
+      setWards(await response.json() as Wards);
+    }).catch(() => { if (!controller.signal.aborted) setBoundaryError(true); });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => { void refreshCases(); }, []);
   useEffect(() => {
     if (playing) void video.current?.play().catch(() => setPlaying(false));
     else video.current?.pause();
   }, [playing]);
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(''), 4500);
-    return () => window.clearTimeout(timer);
+    const timer = setTimeout(() => setNotice(''),4500);
+    return () => clearTimeout(timer);
   }, [notice]);
 
-  function changeIssue(changes: Partial<CivicCase>, event: string) {
-    setCases((current) => current.map((item, itemIndex) => itemIndex === index ? updateCase(item, changes, event) : item));
-    setNotice(event);
+  async function refreshCases() {
+    setLoadingCases(true);
+    setCaseError('');
+    try { setCases(await getCases()); }
+    catch (error) { setCaseError((error as Error).message); }
+    finally { setLoadingCases(false); }
   }
 
-  function openReport() {
+  function showReport(addPhoto = false) {
     setShowMenu(false);
-    reportDialog.current?.showModal();
+    setReportError('');
+    dialog.current?.showModal();
+    if (addPhoto) fileInput.current?.click();
   }
 
-  function openWorkspace(next: View = 'Resident tracker') {
+  function openWorkspace(next: View) {
     setView(next);
     setShowMenu(false);
-    document.getElementById('workspace')?.scrollIntoView({ behavior: 'instant' });
+    document.getElementById('workspace')?.scrollIntoView({behavior:'instant'});
   }
 
-  function publishReport(event: FormEvent) {
-    event.preventDefault();
-    if (!description.trim()) return;
-    const created = newCase(description.trim(), category, pin, hazard);
-    if (photo) created.reportPhoto = URL.createObjectURL(photo);
-    setIndex(cases.length);
-    setCases((current) => [...current, created]);
-    setDescription('');
-    clearReportPhoto();
-    setCategoryOverride(undefined);
-    setHazard(false);
-    reportDialog.current?.close();
-    setNotice('Report submitted');
-    openWorkspace();
-  }
-
-  function loadSample() {
-    setDescription(sampleDescription);
-    setPin(samplePin);
-    setCategoryOverride(undefined);
-    setHazard(false);
-    clearReportPhoto();
-    openReport();
-  }
-
-  function clearReportPhoto() {
-    setPhoto(undefined);
-    if (reportFile.current) reportFile.current.value = '';
-  }
-
-  function confirmIssue() {
-    if (!issue || issue.confirmations >= 2 || issue.status === 'Resolved') return;
-    changeIssue({
-      confirmations: issue.confirmations + 1,
-      subscribed: true,
-      hazard: issue.hazard || confirmationHazard,
-      ...(confirmationPhoto ? { confirmationPhoto: URL.createObjectURL(confirmationPhoto) } : {}),
-    }, `Resident ${issue.confirmations + 2} confirmed the issue`);
-    setConfirmationPhoto(undefined);
-    setConfirmationHazard(false);
-  }
-
-  function showDuplicate() {
-    chooseCase(duplicate);
-    if (photo) setConfirmationPhoto(photo);
-    setConfirmationHazard(hazard);
-    clearReportPhoto();
-    setDescription('');
-    setHazard(false);
-    setCategoryOverride(undefined);
-    reportDialog.current?.close();
-    openWorkspace();
-    setNotice('Opened the matching case');
-  }
-
-  function chooseCase(caseIndex: number) {
-    setIndex(caseIndex);
-    setRepairPhoto(undefined);
-    setConfirmationPhoto(undefined);
-    setConfirmationHazard(false);
+  function selectIssue(id: string) {
+    setSelectedId(id);
     setDetails('');
-  }
-
-  function resolveIssue(useSample: boolean) {
-    const image = useSample ? asset('repair.webp') : repairPhoto && URL.createObjectURL(repairPhoto);
-    if (!image) return;
-    changeIssue({ status: 'Resolved', repairPhoto: image }, 'Crew posted completion evidence and resolved the case');
     setRepairPhoto(undefined);
+    setCaseError('');
   }
 
-  return (
-    <main>
-      <section className="hero" aria-label="CIVICORE reporting">
-        <div className="hero-media" aria-hidden="true">
-          <video ref={video} src={asset('ward-road.mp4')} poster={asset('ward-road.webp')} muted playsInline autoPlay={playing} loop />
-        </div>
-        <div className="hero-wash" aria-hidden="true" />
-        <div className="hero-frame">
-          <header className="site-nav">
-            <a className="wordmark" href="#" aria-label="CIVICORE home">civicore<span>.</span></a>
-            <nav className={`nav-links ${showMenu ? 'is-open' : ''}`} aria-label="Main navigation">
-              <a href="#how-it-works" onClick={() => setShowMenu(false)}>How it works</a>
-              <button type="button" onClick={() => openWorkspace('Ward dashboard')}>Ward dashboard</button>
-              <button type="button" onClick={() => openWorkspace('Public spending')}>Public spending</button>
-            </nav>
-            <div className="nav-actions">
-              <button className="dark-button nav-cta" type="button" onClick={openReport}>Report an issue <ArrowDownRight size={15} /></button>
-              <button className="nav-menu" aria-label={showMenu ? 'Close navigation' : 'Open navigation'} aria-expanded={showMenu} onClick={() => setShowMenu(!showMenu)}>{showMenu ? <X size={20} /> : <Menu size={20} />}</button>
-            </div>
-          </header>
+  function choosePhoto(file: File | undefined) {
+    newestPhoto.current = file;
+    setPhoto(file);
+    setPhotoMessage('');
+  }
 
-          <div className="hero-body">
-            <p className="eyebrow"><MapPin size={14} /> Civic reporting &amp; public spending</p>
-            <h1>Report it. Track it.</h1>
-            <p className="hero-subtitle">Flag a problem in your neighbourhood, follow the repair, and see what the work cost.</p>
-            <form className="prompt-card" onSubmit={(event) => { event.preventDefault(); openReport(); }}>
-              <label className="sr-only" htmlFor="hero-report">Describe the civic issue</label>
-              <textarea id="hero-report" className="hero-prompt" value={description} maxLength={500} placeholder={sampleDescription} onChange={(event) => { setDescription(event.target.value); setCategoryOverride(undefined); }} />
-              <div className="prompt-actions">
-                <div className="prompt-tools">
-                  <button type="button" className="glass-icon" aria-label="Add a location" title="Add a location" onClick={openReport}><MapPin size={18} /></button>
-                  <button type="button" className="glass-icon" aria-label="Add a photo" title="Add a photo" onClick={openReport}><Camera size={18} /></button>
-                </div>
-                <button type="submit" className="dark-button main-cta">Report an issue <ArrowRight size={17} /></button>
+  async function analyzePhoto() {
+    if (!photo || analyzing) return;
+    const original = photo;
+    setAnalyzing(true);
+    setPhotoMessage('Loading the model and analyzing the image…');
+    try {
+      const result = await suggestPhoto(original);
+      if (newestPhoto.current !== original) return;
+      if (!result) { setPhotoMessage('No confident match. Describe the issue or select a category.'); return; }
+      setCategoryOverride(result.category);
+      setTitle(result.title);
+      setDescription((current) => current.trim() ? current : result.description);
+      setPhotoMessage('Photo suggestion added. Check the category and description before submitting.');
+    } catch {
+      if (newestPhoto.current === original) setPhotoMessage('Photo analysis is unavailable here. You can still submit the report.');
+    } finally { setAnalyzing(false); }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pin || !ward || pending) return;
+    setPending(true);
+    setReportError('');
+    try {
+      const photoUrl = photo ? await uploadPhoto(photo) : undefined;
+      const issue = await createCase({title:(title ?? suggestion.title).trim(),description:description.trim(),category,pin,hazard,photo:photoUrl});
+      setCases((current) => [issue,...current.filter(({id}) => id !== issue.id)]);
+      selectIssue(issue.id);
+      setDescription('');
+      setTitle(undefined);
+      setCategoryOverride(undefined);
+      setHazardOverride(undefined);
+      choosePhoto(undefined);
+      if (fileInput.current) fileInput.current.value = '';
+      dialog.current?.close();
+      openWorkspace('Resident tracker');
+      setNotice(`Report ${caseId(issue.id)} saved`);
+    } catch (error) { setReportError((error as Error).message); }
+    finally { setPending(false); }
+  }
+
+  async function apply(action: Action, image?: File) {
+    if (!issue || pending) return;
+    setPending(true);
+    setCaseError('');
+    try {
+      const operation = image ? {type:'resolve' as const,value:await uploadPhoto(image)} : action;
+      const updated = await changeCase(issue,operation);
+      setCases((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setNotice(updated.timeline.at(-1)?.message ?? 'Case updated');
+      if (action.type === 'details') setDetails('');
+      if (action.type === 'resolve') setRepairPhoto(undefined);
+    } catch (error) { setCaseError((error as Error).message); }
+    finally { setPending(false); }
+  }
+
+  return <main>
+    <section className="hero" aria-label="CIVICORE Bengaluru">
+      <div className="hero-media" aria-hidden="true"><video ref={video} src={asset('bengaluru-road.mp4')} poster={asset('bengaluru-road.webp')} muted playsInline autoPlay={playing} loop /></div>
+      <div className="hero-wash" aria-hidden="true" />
+      <div className="hero-frame">
+        <header className="site-nav">
+          <a className="wordmark" href="#" aria-label="CIVICORE home">civicore<span>.</span></a>
+          <nav className={`nav-links ${showMenu ? 'is-open' : ''}`} aria-label="Main navigation">
+            <a href="#city-map" onClick={() => setShowMenu(false)}>Bengaluru map</a>
+            <button type="button" onClick={() => openWorkspace('Ward dashboard')}>Ward dashboard</button>
+            <button type="button" onClick={() => openWorkspace('Public records')}>Public records</button>
+          </nav>
+          <div className="nav-actions">
+            <button className="dark-button nav-cta" type="button" onClick={() => showReport()}>Report an issue <ArrowDownRight size={15} /></button>
+            <button className="nav-menu" aria-label={showMenu ? 'Close navigation' : 'Open navigation'} aria-expanded={showMenu} onClick={() => setShowMenu(!showMenu)}>{showMenu ? <X size={20} /> : <Menu size={20} />}</button>
+          </div>
+        </header>
+
+        <div className="hero-body">
+          <p className="eyebrow"><MapPin size={14} /> CIVICORE · Bengaluru</p>
+          <h1>Report it. Track it.</h1>
+          <p className="hero-subtitle">Tell us what’s wrong on your street. We’ll draft the report and find the ward from your map pin.</p>
+          <form className="prompt-card" onSubmit={(event) => { event.preventDefault(); showReport(); }}>
+            <label className="sr-only" htmlFor="hero-report">Describe the civic issue</label>
+            <textarea id="hero-report" className="hero-prompt" value={description} maxLength={700} placeholder={example} onChange={(event) => { setDescription(event.target.value); setCategoryOverride(undefined); setTitle(undefined); }} />
+            <div className="prompt-actions">
+              <div className="prompt-tools">
+                <button type="button" className="glass-icon" aria-label="Add a location" title="Add a location" onClick={() => showReport()}><MapPin size={18} /></button>
+                <button type="button" className="glass-icon" aria-label="Add a photo" title="Add a photo" onClick={() => showReport(true)}><Camera size={18} /></button>
+                {description.trim() && <span className="hero-suggestion"><Sparkles size={15} /> {category === 'Other' ? 'Draft ready to review' : `${category} suggested`}</span>}
               </div>
-            </form>
-          </div>
-
-          <div className="hero-footer">
-            <div><span className="hero-location"><MapPin size={13} /> Ward 42 · Delhi</span><p>Market Road</p></div>
-            <div className="hero-controls">
-              <button className="film-button" type="button" aria-label={playing ? 'Pause background video' : 'Play background video'} onClick={() => setPlaying(!playing)}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
-              <button className="film-button demo-link" type="button" onClick={() => openWorkspace()}>Explore the demo <ArrowDown size={15} /></button>
+              <button type="submit" className="dark-button main-cta">Draft report <ArrowRight size={17} /></button>
             </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="workspace container" id="workspace" aria-labelledby="workspace-title">
-        <div className="workspace-header">
-          <div>
-            <p className="eyebrow"><LocateFixed size={15} /> Interactive demo · Ward 42</p>
-            <h2 id="workspace-title">One case, start to finish.</h2>
-            <p>Report a pothole, confirm it as two residents, then assign and close the repair as a ward officer.</p>
-          </div>
-          <button className="outline-button" type="button" onClick={loadSample}><Plus size={17} /> Load sample report</button>
-        </div>
-        <div className="view-nav" aria-label="Case views">
-          {views.map((item, tabIndex) => {
-            const Icon = [MapPin, ClipboardList, FileText][tabIndex];
-            return <button type="button" key={item} aria-pressed={view === item} onClick={() => setView(item)}><Icon size={17} /> {item}</button>;
-          })}
+          </form>
         </div>
 
-        {view === 'Public spending' ? <div className="surface spending">
-          <div className="case-header"><div><p className="eyebrow">Illustrative financial record</p><h3>Public works spending</h3></div>
-            <label className="filter">View <select value={filters} onChange={(event) => setFilters(event.target.value)}><option>Project</option><option>Roads</option><option>Citywide</option></select><ChevronDown size={15} /></label>
+        <div className="hero-footer">
+          <div><span className="hero-location"><MapPin size={13} /> Cubbon Park Road, Karnataka</span><p>Bengaluru</p></div>
+          <div className="hero-controls">
+            <button className="film-button" type="button" aria-label={playing ? 'Pause background video' : 'Play background video'} onClick={() => setPlaying(!playing)}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
+            <a className="film-button demo-link" href="#city-map">Explore the city <ArrowDown size={15} /></a>
           </div>
-          {filters === 'Citywide' ? <p>Citywide totals require comparable payment records. This demo contains one sample project.</p> : <>
-            <p>{filters === 'Roads' ? 'Roads category · 1 sample project' : 'Market Road rehabilitation · Tender DEMO-42-RD'}</p>
-            <div className="figures">
-              <div><span>Contract award</span><strong>₹100 crore</strong></div>
-              <div><span>Paid to date</span><strong>₹80 crore</strong></div>
-              <div><span>Recorded toll receipts</span><strong>₹12 crore</strong></div>
-            </div>
-            <p>Receipts equal <strong>15% of payments to date</strong>. Calculating financial ROI requires attributable returns and costs over a defined period.</p>
-            <a className="inline-link" href="https://govtprocurement.delhi.gov.in/" target="_blank" rel="noreferrer">Delhi eProcurement portal <ArrowUpRight size={15} /></a>
-          </>}
-        </div> : !issue ? <div className="surface empty">
-          <MapPin size={25} />
-          <h3>{view === 'Ward dashboard' ? 'The ward queue is empty' : 'No case to track yet'}</h3>
-          <p>Start with the sample pothole on Market Road or report an issue of your own.</p>
-          <button className="dark-button" type="button" onClick={loadSample}>Load sample report <ArrowRight size={16} /></button>
-        </div> : <>
-          {view === 'Ward dashboard' && <section className="surface queue" aria-label="Prioritized ward queue">
-            <div className="case-header"><h3>Ward queue</h3><span className="status">{queue.filter(({ item }) => item.status !== 'Resolved').length} open</span></div>
-            <div className="queue-list">{queue.map(({ item, caseIndex, rank }) => <button type="button" key={caseId(caseIndex)} aria-current={caseIndex === index ? 'true' : undefined} onClick={() => chooseCase(caseIndex)}><span><strong>{caseId(caseIndex)} · {item.category}</strong><small>{item.status} · {rank.reason}</small></span><span className={`status ${rank.level === 'High' ? 'status-high' : ''}`}>{rank.level}</span></button>)}</div>
-          </section>}
-          <div className="case-grid">
+        </div>
+      </div>
+    </section>
+
+    <section className="workspace container city-section" id="city-map" aria-labelledby="city-title">
+      <div className="workspace-header">
+        <div><p className="eyebrow"><Layers size={15} /> Greater Bengaluru</p><h2 id="city-title">Find your ward.</h2><p>Explore streets and neighbourhoods across Bengaluru’s five city corporations. Search for a ward or zoom in on the map.</p></div>
+        <button className="outline-button" onClick={() => showReport()}><Plus size={17} /> New report</button>
+      </div>
+      {boundaryError && <p className="form-error">Ward boundaries could not load. Refresh the page to try again.</p>}
+      <WardMap wards={wards} explorer />
+      <div className="corporations" aria-label="Wards by city corporation">
+        {corporations.map(([name,count]) => <div key={name}><span>{name}</span><strong>{count ?? '…'}</strong><small>wards</small></div>)}
+      </div>
+    </section>
+
+    <section className="workspace container cases-section" id="workspace" aria-labelledby="workspace-title">
+      <div className="workspace-header">
+        <div><p className="eyebrow"><ClipboardList size={15} /> Bengaluru pilot</p><h2 id="workspace-title">Follow your report.</h2><p>See your reports, review priority, and document a repair as it moves through CIVICORE.</p></div>
+        <button className="outline-button" onClick={refreshCases}>Refresh cases</button>
+      </div>
+      <div className="view-nav" aria-label="Case views">
+        {views.map((item,index) => { const Icon = [MapPin,ClipboardList,FileText][index]; return <button type="button" key={item} aria-pressed={item === view} onClick={() => setView(item)}><Icon size={17} /> {item}</button>; })}
+      </div>
+      {caseError && view !== 'Public records' && <p className="form-error" role="alert">{caseError}</p>}
+
+      {view === 'Public records' ? <article className="surface spending">
+        <p className="eyebrow">Government source documents</p><h3>Bengaluru public works</h3>
+        <p>These published BBMP budget figures are historical citywide estimates for 2025–26. Case-level spending requires a payment record tied to the work.</p>
+        <div className="figures" aria-label="BBMP 2025–26 budget estimates">
+          <div><span>Development works</span><strong>₹12,952.20 cr</strong></div>
+          <div><span>Operations and maintenance</span><strong>₹1,968.70 cr</strong></div>
+          <div><span>Solid waste management</span><strong>₹1,400 cr</strong></div>
+        </div>
+        <div className="public-links">
+          <a href={citySources.budget} target="_blank" rel="noreferrer"><strong>BBMP budget 2025–26</strong><span>Published estimates · page 150 <ArrowUpRight size={15} /></span></a>
+          <a href={citySources.procurement} target="_blank" rel="noreferrer"><strong>Karnataka Public Procurement Portal</strong><span>Official tender search <ArrowUpRight size={15} /></span></a>
+          <a href={citySources.tender} target="_blank" rel="noreferrer"><strong>Greater Bengaluru GIS master plan</strong><span>Official tender · GBA/2025-26/SE0022 <ArrowUpRight size={15} /></span></a>
+          <a href={citySources.boundaries} target="_blank" rel="noreferrer"><strong>Greater Bengaluru delimitation maps</strong><span>Official city corporation maps <ArrowUpRight size={15} /></span></a>
+        </div>
+      </article> : !issue ? <div className="surface empty">
+        <MapPin size={25} /><h3>{loadingCases ? 'Loading saved reports…' : 'No reports to show yet'}</h3>
+        <p>{loadingCases ? 'Checking the report database.' : 'Start by describing a Bengaluru civic issue and selecting the location.'}</p>
+        {!loadingCases && <button className="dark-button" onClick={() => showReport()}>Report an issue <ArrowRight size={16} /></button>}
+      </div> : <>
+        {(cases.length > 1 || view === 'Ward dashboard') && <section className="surface queue" aria-label={view === 'Ward dashboard' ? 'Prioritized ward queue' : 'Saved reports'}>
+          <div className="case-header"><h3>{view === 'Ward dashboard' ? 'Ward queue' : 'Saved reports'}</h3><span className="status">{queue.filter(({status}) => status !== 'Resolved').length} open</span></div>
+          <div className="queue-list">{(view === 'Ward dashboard' ? queue : cases).map((item) => <button type="button" key={item.id} aria-current={item.id === issue.id ? 'true' : undefined} onClick={() => selectIssue(item.id)}>
+            <span><strong>{item.title}</strong><small>{wardLabel(item.ward)} · {item.status}</small></span><span className={`status ${priority(item).level === 'High' ? 'status-high' : ''}`}>{priority(item).level}</span>
+          </button>)}</div>
+        </section>}
+        <div className="case-grid">
           <article className="surface">
-            {cases.length > 1 && view !== 'Ward dashboard' && <label className="filter case-picker">Case <select aria-label="Choose a case" value={index} onChange={(event) => chooseCase(Number(event.target.value))}>
-              {cases.map((item, itemIndex) => <option key={caseId(itemIndex)} value={itemIndex}>{caseId(itemIndex)} · {item.category}</option>)}
-            </select><ChevronDown size={15} /></label>}
-            <div className="case-header"><div><p className="eyebrow">{caseId(index)} · {issue.category}</p><h3>{issue.category === 'Roads' && nearby(issue.pin, samplePin) ? 'Market Road' : 'Ward 42 case'}</h3></div><span className="status">{issue.status}</span></div>
+            <div className="case-header"><div><p className="eyebrow">{caseId(issue.id)} · {issue.category}</p><h3>{issue.title}</h3></div><span className="status">{issue.status}</span></div>
             <p className="case-description">{issue.description}</p>
-            <WardMap pin={issue.pin} />
+            <WardMap key={issue.id} pin={issue.pin} wards={wards} />
             <dl className="case-metadata">
-              <div><dt>Responsible team</dt><dd>{issue.department}</dd></div>
-              <div><dt>Resident confirmations</dt><dd>{issue.confirmations}</dd></div>
+              <div><dt>Ward</dt><dd>{wardLabel(issue.ward)}</dd></div>
+              <div><dt>Suggested team</dt><dd>{issue.department}</dd></div>
             </dl>
-            {issue.reportPhoto && <figure className="evidence"><img src={issue.reportPhoto} alt="Evidence submitted by the reporting resident" /><figcaption>Report photo</figcaption></figure>}
-            {issue.confirmationPhoto && <figure className="evidence"><img src={issue.confirmationPhoto} alt="Evidence submitted by a confirming resident" /><figcaption>Confirmation photo</figcaption></figure>}
-            {issue.status === 'Resolved' && issue.repairPhoto && <figure className="evidence"><img src={issue.repairPhoto} alt="Completion evidence for the road repair" /><figcaption>Completion photo</figcaption></figure>}
+            {issue.photo && <figure className="evidence"><img src={issue.photo} alt="Resident’s submitted evidence" loading="lazy" /><figcaption>Report photo</figcaption></figure>}
+            {issue.repairPhoto && <figure className="evidence"><img src={issue.repairPhoto} alt="Repair completion evidence" loading="lazy" /><figcaption>Most recent completion photo</figcaption></figure>}
           </article>
-
           <div className="case-aside">
             {view === 'Ward dashboard' ? <article className="surface">
-              <div className="case-header"><h3>Ward actions</h3><span className={`status ${ranking.level === 'High' ? 'status-high' : ''}`}>{ranking.level} priority</span></div>
-              <p>{ranking.reason}.</p>
-              <label className="field">Route to department <select value={issue.department} onChange={(event) => changeIssue({ department: event.target.value }, `Case routed to ${event.target.value}`)}>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
+              <div className="case-header"><h3>Ward actions</h3><span className={`status ${priority(issue).level === 'High' ? 'status-high' : ''}`}>{priority(issue).level} priority</span></div>
+              <p>{priority(issue).reason}. This queue is internal to CIVICORE.</p>
+              <label className="field">Team <select value={issue.department} disabled={pending || issue.status === 'Resolved'} onChange={(event) => apply({type:'route',value:event.target.value})}>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
               {issue.status !== 'Resolved' && <div className="action-row">
-                {issue.status !== 'Assigned' && <button className="dark-button" onClick={() => changeIssue({ status: 'Assigned' }, `Officer assigned the case to ${issue.department}`)}>Assign case <ArrowRight size={16} /></button>}
-                {issue.status !== 'Awaiting details' && <button className="outline-button" onClick={() => changeIssue({ status: 'Awaiting details' }, 'Officer requested more information')}>Request details</button>}
-                {!issue.escalated && <button className="outline-button" onClick={() => changeIssue({ escalated: true }, 'Officer escalated the case')}>Escalate</button>}
+                {['Submitted','Reopened'].includes(issue.status) && <button disabled={pending} className="dark-button" onClick={() => apply({type:'assign'})}>Assign case <ArrowRight size={16} /></button>}
+                {issue.status !== 'Awaiting details' && <button disabled={pending} className="outline-button" onClick={() => apply({type:'request'})}>Request details</button>}
+                {!issue.escalated && <button disabled={pending} className="outline-button" onClick={() => apply({type:'escalate'})}>Escalate</button>}
               </div>}
-              {hasSuggestedRecord && !issue.recordVerified && <div className="action-row"><button className="outline-button" onClick={() => changeIssue({ recordVerified: true }, 'Officer verified the sample public works record')}><FileText size={16} /> Verify work record</button></div>}
               {issue.status === 'Assigned' && <div className="repair-actions">
                 <label className="field">Completion photo <input type="file" accept="image/*" onChange={(event) => setRepairPhoto(event.target.files?.[0])} /></label>
-                <div className="action-row">
-                  <button className="dark-button" disabled={!repairPhoto} onClick={() => resolveIssue(false)}>Resolve case <Check size={16} /></button>
-                  <button className="outline-button" onClick={() => resolveIssue(true)}>Use sample photo</button>
-                </div>
+                <button className="dark-button section-action" disabled={pending || !repairPhoto} onClick={() => apply({type:'resolve',value:''},repairPhoto)}>Resolve case <Check size={16} /></button>
               </div>}
             </article> : <article className="surface">
-              <div className="case-header"><h3>Resident actions</h3><span className="status">{issue.confirmations + 1} affected</span></div>
-              {issue.status === 'Resolved' ? <><p>Still experiencing the issue at this location?</p><button className="outline-button section-action" onClick={() => changeIssue({ status: 'Reopened', repairPhoto: undefined, reopened: issue.reopened + 1 }, 'Resident requested that the case be reopened')}><ArrowLeftRight size={16} /> Reopen case</button></> : <>
-                <p>{issue.confirmations < 2 ? `Confirm the issue as resident ${issue.confirmations + 2} in the demo.` : 'Both additional demo residents have confirmed this issue.'}</p>
-                {issue.confirmations < 2 && <details className="confirmation-evidence"><summary>Add evidence</summary><label className="field">Confirmation photo <input type="file" accept="image/*" onChange={(event) => setConfirmationPhoto(event.target.files?.[0])} /></label></details>}
-                <button className="dark-button section-action" disabled={issue.confirmations >= 2} onClick={confirmIssue}>I’m affected too <Plus size={16} /></button>
-              </>}
-              {issue.status === 'Awaiting details' && <form className="repair-actions" onSubmit={(event) => {
-                event.preventDefault();
-                if (!details.trim()) return;
-                changeIssue({ status: 'Submitted' }, `Resident added details: ${details.trim()}`);
-                setDetails('');
-              }}><label className="field">Additional details <textarea required maxLength={400} value={details} onChange={(event) => setDetails(event.target.value)} /></label><button className="outline-button section-action" type="submit">Send details</button></form>}
-              <label className="check-line"><input type="checkbox" checked={issue.subscribed} onChange={(event) => changeIssue({ subscribed: event.target.checked }, event.target.checked ? 'Resident opted in to demo updates' : 'Resident opted out of demo updates')} /> Follow this case in the demo</label>
+              <div className="case-header"><h3>Resident actions</h3><span className="status">{issue.confirmations} confirmations</span></div>
+              {issue.status === 'Resolved' ? <button className="outline-button section-action" disabled={pending} onClick={() => apply({type:'reopen'})}>Reopen case</button> : <button className="dark-button section-action" disabled={pending || issue.confirmations >= 2} onClick={() => apply({type:'confirm'})}>Record a confirmation <Plus size={16} /></button>}
+              {issue.status === 'Awaiting details' && <form className="repair-actions" onSubmit={(event) => { event.preventDefault(); void apply({type:'details',value:details}); }}>
+                <label className="field">Additional details <textarea value={details} required maxLength={400} onChange={(event) => setDetails(event.target.value)} /></label>
+                <button type="submit" disabled={pending} className="outline-button section-action">Send details</button>
+              </form>}
             </article>}
-
-            {issue.recordVerified && <article className="surface record">
-              <p className="eyebrow"><FileText size={15} /> Verified match · sample data</p>
-              <h3>Market Road rehabilitation</h3>
-              <dl className="case-metadata"><div><dt>Agency</dt><dd>Sample Ward Works Division</dd></div><div><dt>Contractor</dt><dd>Sample Roadworks Ltd.</dd></div><div><dt>Tender</dt><dd>DEMO-42-RD</dd></div><div><dt>Paid to date</dt><dd>₹80 crore</dd></div></dl>
-              <button className="inline-link" onClick={() => setView('Public spending')}>See all figures <ArrowRight size={15} /></button>
-            </article>}
-
             <article className="surface">
               <div className="case-header"><h3>Case timeline</h3><Clock3 size={19} /></div>
-              <ol className="timeline">{issue.timeline.map((event, eventIndex) => <li key={eventIndex}>{event}</li>)}</ol>
-              {issue.reopened > 0 && <p>Reopened {issue.reopened} {issue.reopened === 1 ? 'time' : 'times'}.</p>}
+              <ol className="timeline">{issue.timeline.map(({date,message},index) => <li key={index}>{message}<time dateTime={date}>{showDate.format(new Date(date))} IST</time></li>)}</ol>
             </article>
           </div>
-        </div></>}
-      </section>
-
-      <section className="workflow" id="how-it-works" aria-labelledby="workflow-title">
-        <div className="container"><p className="eyebrow"><CircleHelp size={15} /> How it works</p><h2 id="workflow-title">From first report to repair.</h2>
-          <div className="steps">
-            <article><MapPin size={23} /><h3>Drop a pin</h3><p>Describe the problem and add a photo. Join a nearby open case if it matches.</p></article>
-            <article><ClipboardList size={23} /><h3>Follow the case</h3><p>Staff review priority, route the report, and publish the repair evidence.</p></article>
-            <article><FileText size={23} /><h3>See the record</h3><p>A reviewed match connects a case to the agency, contractor, tender, and spending figures.</p></article>
-          </div>
         </div>
-      </section>
-      <footer className="footer container">
-        <span className="wordmark">civicore<span>.</span></span>
-        <p>A hackathon prototype by Team Epstein.</p>
-        <div><a href="https://environment.delhi.gov.in/sites/default/files/environment/circulars-orders/1_gda_conf_compressed_0.pdf" target="_blank" rel="noreferrer">MCD 311 <ArrowUpRight size={14} /></a><a href="https://govtprocurement.delhi.gov.in/" target="_blank" rel="noreferrer">Delhi eProcurement <ArrowUpRight size={14} /></a></div>
-      </footer>
+      </>}
+    </section>
 
-      <dialog ref={reportDialog} className="report-dialog" aria-labelledby="report-title" onClick={(event) => { if (event.target === event.currentTarget) reportDialog.current?.close(); }}>
-        <form className="report-form" onSubmit={publishReport}>
-          <button className="dialog-close" type="button" aria-label="Close report form" onClick={() => reportDialog.current?.close()}><X size={21} /></button>
-          <p className="eyebrow"><MapPin size={14} /> Ward 42 · Demo report</p>
-          <h2 id="report-title">Report a civic issue</h2>
-          <div className="report-grid">
-            <WardMap pin={pin} onChange={setPin} />
-            <div>
-              <label className="field">What happened? <textarea autoFocus required value={description} placeholder={sampleDescription} maxLength={500} onChange={(event) => { setDescription(event.target.value); setCategoryOverride(undefined); }} /></label>
-              <label className="field">Suggested category <select value={category} onChange={(event) => setCategoryOverride(event.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
-              <label className="check-line"><input type="checkbox" checked={hazard} onChange={(event) => setHazard(event.target.checked)} /> Immediate safety hazard</label>
-              <label className="upload-label"><Upload size={17} /> <span>{photo ? photo.name : 'Attach a photo (optional)'}</span><input ref={reportFile} className="sr-only" type="file" accept="image/*" onChange={(event) => setPhoto(event.target.files?.[0])} /></label>
+    <footer className="footer container">
+      <span className="wordmark">civicore<span>.</span></span>
+      <p>A Bengaluru prototype by Team Epstein.</p>
+      <div><a href={citySources.government} target="_blank" rel="noreferrer">Greater Bengaluru Authority <ArrowUpRight size={14} /></a><a href={wardSource} target="_blank" rel="noreferrer">Ward dataset <ArrowUpRight size={14} /></a></div>
+    </footer>
+    <p className="container media-credit"><a href="https://commons.wikimedia.org/wiki/File:Cubbon_Park_Road.jpg">Cubbon Park Road</a> by Augustus Binu / www.dreamsparrow.net · animated from the original · <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></p>
+
+    <dialog ref={dialog} className="report-dialog bengaluru-dialog" aria-labelledby="report-title" onClick={(event) => { if (event.target === event.currentTarget && !pending) dialog.current?.close(); }} onCancel={(event) => { if (pending) event.preventDefault(); }}>
+      <form className="report-form" onSubmit={submit}>
+        <button className="dialog-close" type="button" disabled={pending} aria-label="Close report form" onClick={() => dialog.current?.close()}><X size={21} /></button>
+        <p className="eyebrow"><Sparkles size={14} /> Bengaluru · Assisted draft</p>
+        <h2 id="report-title">Review your report</h2>
+        <div className="report-grid">
+          <div>
+            <WardMap pin={pin} wards={wards} onChange={setPin} />
+            <div className={`location-result ${pin && !ward ? 'location-invalid' : ''}`}>
+              <MapPin size={17} />
+              <span>{ward ? <><strong>{wardLabel(ward)}</strong><small>{ward.nameKn} · {ward.zone}</small></> : pin ? wards ? 'This pin is outside a mapped Bengaluru ward. Move it inside a ward.' : 'Loading ward boundaries…' : 'Select the issue location to fill its ward and corporation.'}</span>
             </div>
           </div>
-          {duplicate >= 0 && <div className="duplicate-note"><p>Similar open case nearby · {caseId(duplicate)}</p><button className="inline-link" type="button" onClick={showDuplicate}>Open matching case <ArrowRight size={15} /></button></div>}
-          <div className="report-footer"><p>Demo reports stay in this browser.</p><button className="dark-button" type="submit">Submit report <ArrowRight size={16} /></button></div>
-        </form>
-      </dialog>
-      <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice && <><Check size={17} /> {notice}</>}</div>
-    </main>
-  );
+          <div>
+            <label className="field">What happened? <textarea autoFocus value={description} placeholder={example} maxLength={700} required onChange={(event) => setDescription(event.target.value)} /></label>
+            <label className="field">Report title <input value={title ?? (description.trim() ? suggestion.title : '')} required maxLength={100} placeholder="Enter a short title" onChange={(event) => setTitle(event.target.value)} /></label>
+            <label className="field">Issue category <select value={category} onChange={(event) => setCategoryOverride(event.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
+            <p className="assist-hint"><Sparkles size={14} /> Suggested team · {department[category]}</p>
+            <label className="check-line"><input type="checkbox" checked={hazard} onChange={(event) => setHazardOverride(event.target.checked)} /> Immediate safety hazard</label>
+            {suggestion.hazard && !hazard && <p className="assist-hint">Your description mentions a possible hazard. Check the box if it applies.</p>}
+            <label className="upload-label"><Upload size={17} /><span>{photo?.name ?? 'Attach a photo (optional)'}</span><input ref={fileInput} className="sr-only" type="file" accept="image/*" onChange={(event) => choosePhoto(event.target.files?.[0])} /></label>
+            {photo && <div className="photo-tools">
+              <button type="button" className="outline-button" disabled={analyzing} onClick={analyzePhoto}><Sparkles size={15} /> Analyze photo</button>
+              <button type="button" className="inline-link" onClick={() => { choosePhoto(undefined); if (fileInput.current) fileInput.current.value = ''; }}>Remove</button>
+              <p>First use downloads about 170 MB. Photo analysis runs on this device.</p>
+            </div>}
+            {photoMessage && <p className="assist-hint" role="status">{photoMessage}</p>}
+          </div>
+        </div>
+        {duplicate && <div className="duplicate-note"><p>Possible duplicate within 75 m · {caseId(duplicate.id)}</p><button className="inline-link" type="button" disabled={pending} onClick={() => { selectIssue(duplicate.id); dialog.current?.close(); openWorkspace('Resident tracker'); }}>View nearby case <ArrowRight size={15} /></button></div>}
+        {reportError && <p role="alert" className="form-error">{reportError}</p>}
+        <div className="report-footer"><p>Reports are saved privately in CIVICORE. Use a public issue location and avoid personal details in photos.</p><button className="dark-button" type="submit" disabled={pending || !ward || !description.trim()}>{pending ? 'Saving…' : 'Submit report'} <ArrowRight size={16} /></button></div>
+      </form>
+    </dialog>
+    <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice && <><Check size={17} /> {notice}</>}</div>
+  </main>;
 }

@@ -1,15 +1,24 @@
-# CIVICORE
+# CIVICORE Bengaluru
 
-Run `npm ci` and `npm run dev` to open the development site. Run `npm run build` to type-check and build the production site.
+CIVICORE is a private prototype for recording civic problems in Greater Bengaluru and following them from report to repair. Reports are stored in Cloudflare D1 and photos in R2. The site associates both with the signed-in Sites user. The resident and ward views demonstrate the workflow inside CIVICORE. Reports are not sent to municipal authorities.
 
-Select **Explore the demo**, then **Load sample report**. Submit the report and select **I’m affected too** twice. In **Ward dashboard**, assign the case, verify the work record, and resolve it using the sample completion photo. **Public spending** shows the sample figures. **Resident tracker** shows the repair and supports reopening.
+## Local preview
 
-The prototype uses browser-local case data, an illustrative map, and rule-based suggestions. The two confirmation actions simulate distinct residents. The work record and payment figures are fictional demo data. Uploaded photo previews are available for the current browser session.
+Use Node 22 or later and run:
 
-## ImageGen assets
+```sh
+npm ci
+npm run build
+npm run db:local
+npm run preview
+```
 
-The built-in ImageGen tool created both images. The hero still also serves as the source of the looping MP4.
+Wrangler uses local D1 and R2 stores. The hosted site provisions separate bindings from `.openai/hosting.json`. The local simulated sign-in is configured only in `wrangler.jsonc` and is not deployed.
 
-- `public/ward-road.webp` and `public/ward-road.mp4` — Photorealistic editorial background for CIVICORE, a Delhi civic reporting website. Wide landscape 16:9, quiet early-morning Indian urban ward street viewed at a low street level, soft warm ivory and dusty apricot light, realistic small-to-medium irregular pothole with a little rainwater in the foreground asphalt in lower center, tree-lined sidewalks, worn pale plaster and brick low-rise neighborhood in the far background, utility poles recede into haze, no identifiable people, no legible writing, clean expansive blank hazy sky across upper half for UI. Understated civic documentary photography, warm neutrals, credible asphalt detail, no illustration or interface.
-- `public/repair.webp` — Photorealistic municipal road-repair completion evidence photo for a fictional Delhi Ward 42 civic reporting demo. Close documentary street-level view of a small clean fresh dark asphalt patch filling a previously repaired pothole in an otherwise weathered asphalt street, curb and low plaster shopfronts and trees out of focus, morning sun, warm muted neutrals. Rectangular irregular asphalt patch clearly flush with worn road. Landscape 4:3, no workers, no faces, no vehicles, no text, no overlay, no watermark. Realistic municipal field verification photograph.
+## Drafting and sources
 
+- Text suggestions use a small on-device Naive Bayes classifier trained on civic issue examples. The suggested category, title, and team are reviewable. The map pin determines the ward on the client and Worker.
+- Optional photo analysis uses the quantized [CLIP model](https://huggingface.co/Xenova/clip-vit-base-patch32) with Transformers.js. It downloads the model only on explicit request, then processes the selected photo in the browser. The report and an optional resized photo are uploaded when the user submits.
+- [OpenStreetMap](https://www.openstreetmap.org/copyright) supplies the live basemap. [OpenCity / bharatlas](https://bharatlas.com/view/wards_bengaluru_gba) supplies the CC0 geometry for all 369 wards from the November 2025 delimitation. The packaged copy drops unused columns and rounds coordinates to six decimal places. See [Greater Bengaluru Authority maps](https://www.bbmp.gov.in/maps/) for government reference.
+- [Karnataka Public Procurement Portal](https://kppp.karnataka.gov.in/), the GBA master plan tender, and the published BBMP 2025–26 budget are linked as sources. Budget estimates are kept separate from actual payments, and case-level payments are shown only when a verified data source is available.
+- The hero assets in `public/bengaluru-road.webp` and `public/bengaluru-road.mp4` are resized and animated derivatives of [Cubbon Park Road](https://commons.wikimedia.org/wiki/File:Cubbon_Park_Road.jpg), photographed by Augustus Binu / www.dreamsparrow.net and licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). The derivatives use that license.
