@@ -1,5 +1,5 @@
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, FileText, MapPin, Menu, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, Check, ChevronDown, FileText, MapPin, Menu, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
 import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
 import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './geo';
 import { changeCase, createCase, getCases, uploadPhoto } from './api';
@@ -354,6 +354,29 @@ export default function App() {
       </>}
       </section>}
     </>}
+    {isHome && <footer className="civic-footer">
+      <div className="civic-footer-inner">
+        <div className="civic-footer-intro">
+          <p>Better streets.<br />Stronger Bengaluru.</p>
+          <small>A civic reporting prototype by Team Epstein.</small>
+        </div>
+        <nav aria-label="Footer navigation">
+          <div><h2>Report</h2>
+            <button type="button" onClick={() => { window.scrollTo(0,0); heroPrompt.current?.focus({preventScroll:true}); }}>Start a report <ArrowUpRight size={14} /></button>
+            <button type="button" onClick={() => navigate('Resident tracker')}>My reports <ArrowUpRight size={14} /></button>
+          </div>
+          <div><h2>Explore</h2>
+            <button type="button" onClick={() => navigate('Budget & tenders')}>Budget &amp; tenders <ArrowUpRight size={14} /></button>
+            <a href="https://gba.karnataka.gov.in/" target="_blank" rel="noreferrer">Greater Bengaluru Authority <ArrowUpRight size={14} /></a>
+          </div>
+        </nav>
+      </div>
+      <div className="civic-footer-signature" aria-hidden="true">
+        <span className="civic-footer-pin"><MapPin /></span>
+        <span className="civic-footer-buildings"><Building2 /></span>
+        <span className="civic-footer-wordmark">CIVICORE<span>.</span></span>
+      </div>
+    </footer>}
     <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice && <><Check size={17} /> {notice}</>}</div>
   </main>;
 }
