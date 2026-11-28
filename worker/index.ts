@@ -1,6 +1,6 @@
 import { categories, department, departments, type Action, type CivicCase, type Draft } from '../src/cases';
 import { findWard, type Point, type Wards } from '../src/geo';
-import { outcomes, type Outcome, type Tender } from '../src/tenders';
+import type { Tender } from '../src/tenders';
 
 type Statement = {bind: (...values: (string|number)[]) => Statement; first: <T>() => Promise<T|null>; all: <T>() => Promise<{results:T[]}>; run: () => Promise<{meta:{changes:number}}>};
 type Bucket = {put: (key:string, body:ArrayBuffer, options:object) => Promise<unknown>; get: (key:string) => Promise<null|{body:ReadableStream}>; head: (key:string) => Promise<unknown|null>};
@@ -39,41 +39,10 @@ async function parse(request: Request) {
   return value as Record<string, unknown>;
 }
 
-function publicDocument(value: unknown) {
-  if (!bounded(value,1500)) return undefined;
-  try {
-    const url = new URL(value.trim());
-    const host = url.hostname;
-    if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        (host.endsWith('.gov.in') || host.endsWith('.nic.in') || host === 'updates.bbmpgov.in') &&
-        (url.pathname !== '/' || url.search)) return url.href;
-  } catch {
-    return undefined;
-  }
-}
-
 async function tenderRecords(request: Request, env: Env, owner: string) {
-  if (request.method === 'GET') {
-    const {results} = await env.DB.prepare('SELECT document FROM tender_projects WHERE owner=? ORDER BY updated_at DESC, reference').bind(owner).all<{document:string}>();
-    return response(results.map(({document}) => JSON.parse(document) as Tender));
-  }
-  if (request.method !== 'PUT') return bad('Method not allowed.',405);
-  const body = await parse(request);
-  const awardUrl = publicDocument(body.awardUrl);
-  const evidenceUrl = publicDocument(body.evidenceUrl);
-  if (!bounded(body.reference,90) || /[\x00-\x1f\x7f]/.test(body.reference) || !bounded(body.title,120) || !bounded(body.contractor,100) ||
-      typeof body.outcome !== 'string' || !Object.hasOwn(outcomes,body.outcome) || !awardUrl) {
-    return bad('Enter the work order, contractor, and a direct government award or work order link.');
-  }
-  if (body.outcome !== 'pending' && !evidenceUrl) return bad('Add an official outcome document before scoring the project.');
-  const project: Tender = {
-    reference:body.reference.normalize('NFKC').replace(/\s+/g,'').toUpperCase(),
-    title:body.title.trim(),contractor:body.contractor.trim(),outcome:body.outcome as Outcome,awardUrl,
-    ...(body.outcome !== 'pending' && evidenceUrl ? {evidenceUrl} : {}),
-  };
-  await env.DB.prepare('INSERT INTO tender_projects (owner,reference,updated_at,document) VALUES (?,?,?,?) ON CONFLICT (owner,reference) DO UPDATE SET updated_at=excluded.updated_at, document=excluded.document')
-    .bind(owner,project.reference,now(),JSON.stringify(project)).run();
-  return response(project);
+  if (request.method !== 'GET') return bad('Method not allowed.',405);
+  const {results} = await env.DB.prepare('SELECT document FROM tender_projects WHERE owner=? ORDER BY updated_at DESC, reference').bind(owner).all<{document:string}>();
+  return response(results.map(({document}) => JSON.parse(document) as Tender));
 }
 
 function transition(issue: CivicCase, action: Action): string | undefined {

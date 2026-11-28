@@ -1,9 +1,10 @@
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ClipboardList, FileText, MapPin, Menu, Pause, Play, Plus, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, FileText, MapPin, Menu, Pause, Play, Plus, Sparkles, Upload, X } from 'lucide-react';
 import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
 import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './geo';
 import { changeCase, createCase, getCases, uploadPhoto } from './api';
 import { suggestPhoto, suggestText } from './assist';
+import ThemeToggle from './ThemeToggle';
 
 const WardMap = lazy(() => import('./Map'));
 const CityLedger = lazy(() => import('./CityLedger'));
@@ -12,7 +13,6 @@ type View = 'Resident tracker' | 'Ward dashboard' | 'Budget & tenders';
 type Screen = 'home' | 'location' | 'review' | View;
 const links = [
   { screen:'Resident tracker', label:'My reports', icon:MapPin, hash:'#my-reports' },
-  { screen:'Ward dashboard', label:'Ward dashboard', icon:ClipboardList, hash:'#ward-dashboard' },
   { screen:'Budget & tenders', label:'Budget & tenders', icon:FileText, hash:'#budget' },
 ] as const;
 const hashes: Record<Screen, string> = {
@@ -21,6 +21,7 @@ const hashes: Record<Screen, string> = {
 };
 function browserScreen(hasDraft = false, hasPin = false): Screen {
   if (location.hash === '#public-records') return 'Budget & tenders';
+  if (location.hash === hashes['Ward dashboard']) return 'Ward dashboard';
   if (location.hash === hashes.review && hasDraft && hasPin) return 'review';
   if ((location.hash === hashes.location || location.hash === hashes.review) && hasDraft) return 'location';
   return links.find(({hash}) => hash === location.hash)?.screen ?? 'home';
@@ -70,7 +71,6 @@ export default function App() {
   const view = screen === 'Ward dashboard' || screen === 'Budget & tenders' ? screen : 'Resident tracker';
   const inReport = screen === 'location' || screen === 'review';
   const isHome = screen === 'home';
-  const menuLinks = inReport ? links.slice(0,1) : isHome || !issue ? links.filter(({screen}) => screen !== 'Ward dashboard') : links;
   const loadWards = inReport && !wards;
   draftState.current = {hasDraft:Boolean(description.trim()),hasPin:Boolean(ward)};
 
@@ -222,9 +222,10 @@ export default function App() {
   const navigation = <header className={`site-nav ${isHome ? 'home-nav' : 'app-nav'}`}>
     <button className="wordmark" type="button" onClick={() => navigate('home')} aria-label="CIVICORE home">civicore<span>.</span></button>
     <div className="menu-area" ref={menuArea}>
+      <ThemeToggle />
       <button ref={menuButton} className="app-menu-button" type="button" aria-label={showMenu ? 'Close navigation' : 'Open navigation'} aria-controls="app-menu" aria-expanded={showMenu} onClick={() => setShowMenu(!showMenu)}>{showMenu ? <X size={22} /> : <Menu size={22} />}</button>
       {showMenu && <nav id="app-menu" className="app-menu" aria-label="Main navigation">
-        {menuLinks.map(({screen:next,label,icon:Icon}) => <button key={next} type="button" onClick={() => navigate(next)} aria-current={screen === next ? 'page' : undefined}><Icon size={17} /> {label}</button>)}
+        {links.map(({screen:next,label,icon:Icon}) => <button key={next} type="button" onClick={() => navigate(next)} aria-current={screen === next ? 'page' : undefined}><Icon size={17} /> {label}</button>)}
       </nav>}
     </div>
   </header>;
