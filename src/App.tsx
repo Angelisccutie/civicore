@@ -1,24 +1,26 @@
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUpRight, Check, ChevronDown, ClipboardList, FileText, MapPin, Menu, Pause, Play, Plus, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ClipboardList, FileText, MapPin, Menu, Pause, Play, Plus, Sparkles, Upload, X } from 'lucide-react';
 import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
 import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './geo';
 import { changeCase, createCase, getCases, uploadPhoto } from './api';
 import { suggestPhoto, suggestText } from './assist';
 
 const WardMap = lazy(() => import('./Map'));
+const CityLedger = lazy(() => import('./CityLedger'));
 
-type View = 'Resident tracker' | 'Ward dashboard' | 'Public records';
+type View = 'Resident tracker' | 'Ward dashboard' | 'Budget & tenders';
 type Screen = 'home' | 'location' | 'review' | View;
 const links = [
   { screen:'Resident tracker', label:'My reports', icon:MapPin, hash:'#my-reports' },
   { screen:'Ward dashboard', label:'Ward dashboard', icon:ClipboardList, hash:'#ward-dashboard' },
-  { screen:'Public records', label:'Public records', icon:FileText, hash:'#public-records' },
+  { screen:'Budget & tenders', label:'Budget & tenders', icon:FileText, hash:'#budget' },
 ] as const;
 const hashes: Record<Screen, string> = {
   home:'', location:'#report-location', review:'#report-review',
-  'Resident tracker':'#my-reports', 'Ward dashboard':'#ward-dashboard', 'Public records':'#public-records',
+  'Resident tracker':'#my-reports', 'Ward dashboard':'#ward-dashboard', 'Budget & tenders':'#budget',
 };
 function browserScreen(hasDraft = false, hasPin = false): Screen {
+  if (location.hash === '#public-records') return 'Budget & tenders';
   if (location.hash === hashes.review && hasDraft && hasPin) return 'review';
   if ((location.hash === hashes.location || location.hash === hashes.review) && hasDraft) return 'location';
   return links.find(({hash}) => hash === location.hash)?.screen ?? 'home';
@@ -26,14 +28,6 @@ function browserScreen(hasDraft = false, hasPin = false): Screen {
 const asset = (file: string) => `${import.meta.env.BASE_URL}${file}`;
 const example = 'There’s a pothole near the junction on 100 Feet Road in Indiranagar.';
 const showDate = new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'});
-const citySources = {
-  boundaries: 'https://www.bbmp.gov.in/maps/',
-  government: 'https://gba.karnataka.gov.in/',
-  procurement: 'https://kppp.karnataka.gov.in/',
-  tender: 'https://gba.karnataka.gov.in/csr/TENDER%20DOCUMENT_TOWNPLANNING.pdf',
-  budget: 'https://updates.bbmpgov.in/v1/api/file/232239177681-BUDGET%20SPEECH%202025-26%20Final%20Copy%20-%20English.pdf',
-};
-
 export default function App() {
   const [cases, setCases] = useState<CivicCase[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -73,10 +67,10 @@ export default function App() {
   const ward = findWard(wards,pin);
   const duplicate = pin && category !== 'Other' && cases.find((item) => item.status !== 'Resolved' && item.category === category && distanceMeters(item.pin,pin) < 75);
   const queue = [...cases].sort((a,b) => Number(a.status === 'Resolved') - Number(b.status === 'Resolved') || priority(b).score - priority(a).score);
-  const view = screen === 'Ward dashboard' || screen === 'Public records' ? screen : 'Resident tracker';
+  const view = screen === 'Ward dashboard' || screen === 'Budget & tenders' ? screen : 'Resident tracker';
   const inReport = screen === 'location' || screen === 'review';
   const isHome = screen === 'home';
-  const menuLinks = isHome || inReport || !issue ? links.slice(0,1) : links;
+  const menuLinks = inReport ? links.slice(0,1) : isHome || !issue ? links.filter(({screen}) => screen !== 'Ward dashboard') : links;
   const loadWards = inReport && !wards;
   draftState.current = {hasDraft:Boolean(description.trim()),hasPin:Boolean(ward)};
 
@@ -302,25 +296,11 @@ export default function App() {
         <button className="text-back" type="button" onClick={() => navigate('home')}><ArrowLeft size={17} /> Home</button>
         <header className="flow-header workspace-header">
           <h1 id="workspace-title" ref={heading} tabIndex={-1}>{view === 'Resident tracker' ? 'My reports' : view}</h1>
-          {view !== 'Public records' && <button className="outline-button" type="button" onClick={refreshCases}>Refresh</button>}
+          {view !== 'Budget & tenders' && <button className="outline-button" type="button" onClick={refreshCases}>Refresh</button>}
         </header>
-      {caseError && view !== 'Public records' && <p className="form-error" role="alert">{caseError}</p>}
+      {caseError && view !== 'Budget & tenders' && <p className="form-error" role="alert">{caseError}</p>}
 
-      {view === 'Public records' ? <article className="surface spending">
-        <p className="eyebrow">Government source documents</p><h3>Bengaluru public works</h3>
-        <p>These published BBMP budget figures are historical citywide estimates for 2025–26. Case-level spending requires a payment record tied to the work.</p>
-        <div className="figures" aria-label="BBMP 2025–26 budget estimates">
-          <div><span>Development works</span><strong>₹12,952.20 cr</strong></div>
-          <div><span>Operations and maintenance</span><strong>₹1,968.70 cr</strong></div>
-          <div><span>Solid waste management</span><strong>₹1,400 cr</strong></div>
-        </div>
-        <div className="public-links">
-          <a href={citySources.budget} target="_blank" rel="noreferrer"><strong>BBMP budget 2025–26</strong><span>Published estimates · page 150 <ArrowUpRight size={15} /></span></a>
-          <a href={citySources.procurement} target="_blank" rel="noreferrer"><strong>Karnataka Public Procurement Portal</strong><span>Official tender search <ArrowUpRight size={15} /></span></a>
-          <a href={citySources.tender} target="_blank" rel="noreferrer"><strong>Greater Bengaluru GIS master plan</strong><span>Official tender · GBA/2025-26/SE0022 <ArrowUpRight size={15} /></span></a>
-          <a href={citySources.boundaries} target="_blank" rel="noreferrer"><strong>Greater Bengaluru delimitation maps</strong><span>Official city corporation maps <ArrowUpRight size={15} /></span></a>
-        </div>
-      </article> : !issue ? <div className="surface empty">
+      {view === 'Budget & tenders' ? <Suspense fallback={<p role="status">Loading budget…</p>}><CityLedger /></Suspense> : !issue ? <div className="surface empty">
         <MapPin size={25} /><h3>{loadingCases ? 'Loading saved reports…' : 'No reports to show yet'}</h3>
         <p>{loadingCases ? 'Checking the report database.' : 'Start by describing a Bengaluru civic issue and selecting the location.'}</p>
         {!loadingCases && <button className="dark-button" onClick={() => navigate('home')}>Report an issue <ArrowRight size={16} /></button>}

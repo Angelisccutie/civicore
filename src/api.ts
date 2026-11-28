@@ -1,4 +1,5 @@
 import type { Action, CivicCase, Draft } from './cases';
+import type { Tender } from './tenders';
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url,init);
@@ -8,6 +9,8 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const getCases = () => json<CivicCase[]>('/api/reports');
+export const getTenderRecords = () => json<Tender[]>('/api/tender-projects');
+export const saveTenderRecord = (record: Tender) => json<Tender>('/api/tender-projects', {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(record)});
 export const createCase = (draft: Draft) => json<CivicCase>('/api/reports', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(draft)});
 export const changeCase = (issue: CivicCase, action: Action) => json<CivicCase>(`/api/reports/${issue.id}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...action,version:issue.version})});
 
