@@ -232,7 +232,7 @@ export default function App() {
 
   return <main className={isHome ? 'app-home' : 'app-inner'}>
     {isHome ? <section className="hero" aria-label="CIVICORE Bengaluru">
-      <div className="hero-media" aria-hidden="true"><video ref={video} src={asset('civicore-hero.mp4')} poster={asset('civicore-hero.webp')} muted playsInline autoPlay={playing} loop /></div>
+      <div className="hero-media" aria-hidden="true"><video ref={video} src={asset('civicore-hero-illustration.mp4')} poster={asset('civicore-hero-illustration.webp')} muted playsInline autoPlay={playing} loop /></div>
       <div className="hero-wash" aria-hidden="true" />
       <div className="hero-frame">
         {navigation}
