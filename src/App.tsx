@@ -5,6 +5,7 @@ import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './g
 import { changeCase, createCase, getCases, uploadPhoto } from './api';
 import { suggestPhoto, suggestText } from './assist';
 import ThemeToggle from './ThemeToggle';
+import MagnificationDock from './MagnificationDock';
 
 const WardMap = lazy(() => import('./Map'));
 const CityLedger = lazy(() => import('./CityLedger'));
@@ -222,8 +223,10 @@ export default function App() {
   const navigation = <header className={`site-nav ${isHome ? 'home-nav' : 'app-nav'}`}>
     <button className="wordmark" type="button" onClick={() => navigate('home')} aria-label="CIVICORE home">civicore<span>.</span></button>
     <div className="menu-area" ref={menuArea}>
+      <MagnificationDock>
       <ThemeToggle />
       <button ref={menuButton} className="app-menu-button" type="button" aria-label={showMenu ? 'Close navigation' : 'Open navigation'} aria-controls="app-menu" aria-expanded={showMenu} onClick={() => setShowMenu(!showMenu)}>{showMenu ? <X size={22} /> : <Menu size={22} />}</button>
+      </MagnificationDock>
       {showMenu && <nav id="app-menu" className="app-menu" aria-label="Main navigation">
         {links.map(({screen:next,label,icon:Icon}) => <button key={next} type="button" onClick={() => navigate(next)} aria-current={screen === next ? 'page' : undefined}><Icon size={17} /> {label}</button>)}
       </nav>}

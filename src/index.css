@@ -544,13 +544,32 @@ svg { flex-shrink: 0; }
 .theme-reveal::view-transition-old(root),
 .theme-reveal::view-transition-new(root) { mix-blend-mode:normal; }
 .theme-reveal::view-transition-new(root) {
-  animation:theme-circle 280ms cubic-bezier(.23,1,.32,1) both;
+  mask-image:radial-gradient(circle at center, #000 max(0px, var(--theme-fade-radius)), transparent calc(var(--theme-fade-radius) + 24vmax));
+  animation:theme-fade 900ms cubic-bezier(.45,0,.55,1) both;
 }
 
-@keyframes theme-circle {
-  from { clip-path:circle(0 at 50% 50%); }
-  to { clip-path:circle(71vmax at 50% 50%); }
+@property --theme-fade-radius {
+  syntax:"<length>";
+  inherits:false;
+  initial-value:0px;
 }
+
+@keyframes theme-fade {
+  from { --theme-fade-radius:0px; opacity:0; }
+  24% { opacity:1; }
+  to { --theme-fade-radius:72vmax; opacity:1; }
+}
+
+.magnification-dock {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:4px;
+  border:1px solid var(--line);
+  border-radius:999px;
+  backdrop-filter:blur(12px);
+}
+.dock-slot { flex:none; }
 
 @media (prefers-reduced-motion: reduce) {
   .theme-reveal::view-transition-new(root) { animation:none; }
