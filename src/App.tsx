@@ -374,7 +374,7 @@ export default function App() {
       <div className="civic-footer-signature" aria-hidden="true">
         <span className="civic-footer-pin"><MapPin /></span>
         <span className="civic-footer-buildings"><Building2 /></span>
-        <span className="civic-footer-wordmark">CIVICORE<span>.</span></span>
+        <span className="civic-footer-wordmark">C<span className="civic-footer-ivi">IVI</span>CORE<span className="civic-footer-dot">.</span></span>
       </div>
     </footer>}
     <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice && <><Check size={17} /> {notice}</>}</div>
