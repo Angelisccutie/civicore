@@ -1,5 +1,5 @@
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, FileText, MapPin, Menu, Pause, Play, Plus, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, FileText, MapPin, Menu, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
 import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
 import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './geo';
 import { changeCase, createCase, getCases, uploadPhoto } from './api';
@@ -47,7 +47,6 @@ export default function App() {
   const [caseError, setCaseError] = useState('');
   const [reportError, setReportError] = useState('');
   const [notice, setNotice] = useState('');
-  const [details, setDetails] = useState('');
   const [pending, setPending] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [photoMessage, setPhotoMessage] = useState('');
@@ -153,7 +152,6 @@ export default function App() {
 
   function selectIssue(id: string) {
     setSelectedId(id);
-    setDetails('');
     setRepairPhoto(undefined);
     setCaseError('');
   }
@@ -214,7 +212,6 @@ export default function App() {
       const updated = await changeCase(issue,operation);
       setCases((current) => current.map((item) => item.id === updated.id ? updated : item));
       setNotice(updated.timeline.at(-1)?.message ?? 'Case updated');
-      if (action.type === 'details') setDetails('');
       if (action.type === 'resolve') setRepairPhoto(undefined);
     } catch (error) { setCaseError((error as Error).message); }
     finally { setPending(false); }
@@ -339,8 +336,7 @@ export default function App() {
             <summary>Case timeline <ChevronDown size={17} /></summary>
             <div className="disclosure-body"><ol className="timeline">{issue.timeline.map(({date,message},index) => <li key={index}>{message}<time dateTime={date}>{showDate.format(new Date(date))} IST</time></li>)}</ol></div>
           </details>
-          <div className="case-aside">
-            {view === 'Ward dashboard' ? <article className="surface">
+          {view === 'Ward dashboard' && <article className="surface">
               <div className="case-header"><h3>Ward actions</h3><span className={`status ${priority(issue).level === 'High' ? 'status-high' : ''}`}>{priority(issue).level} priority</span></div>
               <p>{priority(issue).reason}. This queue is internal to CIVICORE.</p>
               <label className="field">Team <select value={issue.department} disabled={pending || issue.status === 'Resolved'} onChange={(event) => apply({type:'route',value:event.target.value})}>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
@@ -353,18 +349,7 @@ export default function App() {
                 <label className="field">Completion photo <input type="file" accept="image/*" onChange={(event) => setRepairPhoto(event.target.files?.[0])} /></label>
                 <button className="dark-button section-action" disabled={pending || !repairPhoto} onClick={() => apply({type:'resolve',value:''},repairPhoto)}>Resolve case <Check size={16} /></button>
               </div>}
-            </article> : <details className="surface disclosure" open={issue.status === 'Awaiting details' || undefined}>
-              <summary>Resident actions <ChevronDown size={17} /></summary>
-              <div className="disclosure-body">
-              <p>{issue.confirmations} confirmations</p>
-              {issue.status === 'Resolved' ? <button className="outline-button section-action" disabled={pending} onClick={() => apply({type:'reopen'})}>Reopen case</button> : <button className="dark-button section-action" disabled={pending || issue.confirmations >= 2} onClick={() => apply({type:'confirm'})}>Record a confirmation <Plus size={16} /></button>}
-              {issue.status === 'Awaiting details' && <form className="repair-actions" onSubmit={(event) => { event.preventDefault(); void apply({type:'details',value:details}); }}>
-                <label className="field">Additional details <textarea value={details} required maxLength={400} onChange={(event) => setDetails(event.target.value)} /></label>
-                <button type="submit" disabled={pending} className="outline-button section-action">Send details</button>
-              </form>}
-              </div>
-            </details>}
-          </div>
+            </article>}
         </div>
       </>}
       </section>}
