@@ -125,6 +125,40 @@ async function sameCode(left: string, right: string) {
   return difference === 0;
 }
 
+async function publicProgress(env: Env) {
+  const {results: departments} = await env.DB.prepare(`
+    SELECT json_extract(document,'$.department') AS name,
+      COUNT(*) AS total,
+      SUM(json_extract(document,'$.status') = 'Resolved') AS resolved,
+      MIN(CASE WHEN json_extract(document,'$.status') <> 'Resolved' THEN created_at END) AS oldestOpen
+    FROM reports
+    WHERE COALESCE(json_extract(document,'$.reviewOutcome'),'') <> 'Potentially misleading'
+    GROUP BY name
+  `).all<{name:string; total:number; resolved:number; oldestOpen:string|null}>();
+  const {results: backlog} = await env.DB.prepare(`
+    SELECT json_extract(document,'$.department') AS department,
+      json_extract(document,'$.category') AS category,
+      COUNT(*) AS count, MIN(created_at) AS oldest
+    FROM reports
+    WHERE json_extract(document,'$.status') <> 'Resolved'
+      AND COALESCE(json_extract(document,'$.reviewOutcome'),'') <> 'Potentially misleading'
+    GROUP BY department, category
+    ORDER BY oldest
+  `).all<{department:string; category:string; count:number; oldest:string}>();
+  const {results: contributors} = await env.DB.prepare(`
+    SELECT CASE WHEN p.contributor_visibility = 'named' THEN p.name END AS name,
+      COUNT(*) AS submitted,
+      SUM(json_extract(document,'$.status') = 'Resolved'
+        AND COALESCE(json_extract(document,'$.reviewOutcome'),'') <> 'Potentially misleading') AS verified
+    FROM reports r LEFT JOIN profiles p ON p.id = r.owner
+    GROUP BY r.owner, p.contributor_visibility, p.name
+    HAVING verified >= 2
+    ORDER BY verified DESC, submitted DESC
+    LIMIT 10
+  `).all<{name:string|null; submitted:number; verified:number}>();
+  return response({departments,backlog,contributors});
+}
+
 async function api(request: Request, env: Env, path: string) {
   const origin = env.PUBLIC_ORIGIN || new URL(request.url).origin;
   if (request.method !== 'GET' && request.headers.get('Origin') !== origin) return bad('Invalid request origin.',403);
@@ -155,7 +189,7 @@ async function api(request: Request, env: Env, path: string) {
   const owner = google ? account?.owner : nativeOwner ?? (env.LOCAL_DEV === '1' && !env.PUBLIC_ORIGIN ? 'local-preview' : '');
   if (!owner) return bad('Sign in to use CIVICORE.',401);
   const email = google?.email ?? nativeEmail;
-  const profile = await env.DB.prepare('SELECT name,email,role FROM profiles WHERE id=?').bind(owner).first<Profile>();
+  const profile = await env.DB.prepare('SELECT name,email,role,contributor_visibility AS contributorVisibility FROM profiles WHERE id=?').bind(owner).first<Profile>();
   const staff = profile?.role === 'staff';
   if (path === '/api/profile' && request.method === 'GET') return response({profile,email});
   if (path === '/api/profile' && request.method === 'POST') {
@@ -176,8 +210,12 @@ async function api(request: Request, env: Env, path: string) {
       role = 'staff';
     }
     const name = body.name.trim();
-    await env.DB.prepare("INSERT INTO profiles (id,name,email,role) VALUES (?,?,NULLIF(?,''),?) ON CONFLICT (id) DO UPDATE SET name=excluded.name,email=COALESCE(excluded.email,profiles.email),role=CASE WHEN excluded.role='staff' THEN 'staff' ELSE profiles.role END").bind(owner,name,email ?? '',role).run();
-    return response({name,email:email ?? profile?.email ?? null,role});
+    const visibility = body.contributorVisibility;
+    if (visibility !== undefined && visibility !== 'anonymous' && visibility !== 'named') {
+      return bad('Choose how your name appears in public rankings.');
+    }
+    await env.DB.prepare("INSERT INTO profiles (id,name,email,role,contributor_visibility) VALUES (?,?,NULLIF(?,''),?,NULLIF(?,'')) ON CONFLICT (id) DO UPDATE SET name=excluded.name,email=COALESCE(excluded.email,profiles.email),role=CASE WHEN excluded.role='staff' THEN 'staff' ELSE profiles.role END,contributor_visibility=COALESCE(excluded.contributor_visibility,profiles.contributor_visibility)").bind(owner,name,email ?? '',role,visibility ?? '').run();
+    return response({name,email:email ?? profile?.email ?? null,role,contributorVisibility:visibility ?? profile?.contributorVisibility ?? null});
   }
   if (path === '/api/staff/reports' && request.method === 'GET') {
     if (!staff) return bad('Staff access required.',403);
@@ -296,7 +334,10 @@ export default {
   async fetch(request: Request, env: Env) {
     const path = new URL(request.url).pathname;
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
-    try { return await api(request,env,path); }
+    try {
+      if (path === '/api/public-progress' && request.method === 'GET') return await publicProgress(env);
+      return await api(request,env,path);
+    }
     catch (error) {
       if (error instanceof SyntaxError || error instanceof Error && error.message.startsWith('Invalid report')) return bad('Invalid report request.');
       console.error('CIVICORE request failed', error instanceof Error ? error.message : 'Unknown error');

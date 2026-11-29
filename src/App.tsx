@@ -1,3 +1,4 @@
+import { CivicBadges, PublicProgress } from './PublicProgress';
 import { wardContact } from './ward-contacts';
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, Check, ChevronDown, FileText, MapPin, Menu, UserRound, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
@@ -6,7 +7,7 @@ import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './g
 import { changeCase, createCase, getCases, getProfile, getStaffCases, saveProfile, syncGoogleSession, uploadPhoto } from './api';
 import { signInGoogle, signOutGoogle, watchGoogleSession } from './google-auth';
 import { suggestPhoto, suggestText } from './assist';
-import type { Profile } from './profiles';
+import type { ContributorVisibility, Profile } from './profiles';
 import ThemeToggle from './ThemeToggle';
 import MagnificationDock from './MagnificationDock';
 
@@ -14,16 +15,17 @@ const WardMap = lazy(() => import('./Map'));
 const CityLedger = lazy(() => import('./CityLedger'));
 
 type View = 'Resident tracker' | 'Ward dashboard' | 'Budget & tenders';
-type Screen = 'home' | 'account' | 'location' | 'review' | View;
+type Screen = 'home' | 'account' | 'location' | 'review' | 'progress' | View;
 const links = [
   { screen:'Resident tracker', label:'My reports', icon:MapPin, hash:'#my-reports' },
   { screen:'Budget & tenders', label:'Budget & tenders', icon:FileText, hash:'#budget' },
 ] as const;
 const hashes: Record<Screen, string> = {
-  home:'', account:'#account', location:'#report-location', review:'#report-review',
+  home:'', progress:'#progress', account:'#account', location:'#report-location', review:'#report-review',
   'Resident tracker':'#my-reports', 'Ward dashboard':'#ward-dashboard', 'Budget & tenders':'#budget',
 };
 function browserScreen(hasDraft = false, hasPin = false): Screen {
+  if (location.hash === '#progress') return 'progress';
   if (location.hash === '#account') return 'account';
   if (location.hash === '#public-records') return 'Budget & tenders';
   if (location.hash === hashes['Ward dashboard']) return 'Ward dashboard';
@@ -69,6 +71,7 @@ export default function App() {
   const [profileError,setProfileError] = useState('');
   const [profileBusy,setProfileBusy] = useState(false);
   const [name,setName] = useState('');
+  const [visibility,setVisibility] = useState<ContributorVisibility>();
   const [invite,setInvite] = useState('');
   const [staffReports,setStaffReports] = useState<StaffCase[]>([]);
   const [staffSelectedId,setStaffSelectedId] = useState('');
@@ -88,7 +91,7 @@ export default function App() {
   const newestPhoto = useRef<File | undefined>(undefined);
   const draftState = useRef({hasDraft:false,hasPin:false});
 
-  const screen = authReady && (accountEmail || profile) ? requestedScreen : 'account';
+  const screen = requestedScreen === 'progress' ? 'progress' : authReady && (accountEmail || profile) ? requestedScreen : 'account';
   const inStaff = screen === 'Ward dashboard';
   const signedOutHere = useRef(sessionStorage.getItem('civicore-signed-out') === '1');
   const visibleStaffReports = staffLoadedFilter === staffFilter ? staffReports : [];
@@ -148,6 +151,7 @@ export default function App() {
       setProfile(account?.profile ?? null);
       setAccountEmail(account?.email ?? null);
       setName(account?.profile?.name ?? '');
+      setVisibility(account?.profile?.contributorVisibility ?? undefined);
       setCases([]);
       setStaffReports([]);
       setStaffSelectedId('');
@@ -254,7 +258,7 @@ export default function App() {
     setProfileBusy(true);
     setProfileError('');
     try {
-      const updated = await saveProfile(name,invite);
+      const updated = await saveProfile(name,invite,visibility);
       if (signedOutHere.current || sessionIdentity.current !== identity) return;
       setProfile(updated);
       setInvite('');
@@ -279,6 +283,7 @@ export default function App() {
         setStaffSelectedId('');
         setCompletionDraft(undefined);
         setName('');
+        setVisibility(undefined);
         setInvite('');
         navigate('account');
         if (googleSignedIn) await signOutGoogle();
@@ -414,6 +419,7 @@ export default function App() {
       <button ref={menuButton} className="app-menu-button" type="button" aria-label={showMenu ? 'Close navigation' : 'Open navigation'} aria-controls="app-menu" aria-expanded={showMenu} onClick={() => setShowMenu(!showMenu)}>{showMenu ? <X size={22} /> : <Menu size={22} />}</button>
       </MagnificationDock>
       {showMenu && <nav id="app-menu" className="app-menu" aria-label="Main navigation">
+        <button type="button" onClick={() => navigate('progress')}><Building2 size={17} /> Public progress</button>
         <button type="button" onClick={() => navigate('account')}><UserRound size={17} /> Account</button>
         {profile?.role === 'staff' && <button type="button" onClick={() => navigate('Ward dashboard')}><Building2 size={17} /> Staff dashboard</button>}
         {links.map(({screen:next,label,icon:Icon}) => <button key={next} type="button" onClick={() => navigate(next)} aria-current={screen === next ? 'page' : undefined}><Icon size={17} /> {label}</button>)}
@@ -449,7 +455,7 @@ export default function App() {
     </section> : <>
       {screen === 'account' && <div className="account-city" aria-hidden="true">{backgroundVideo}</div>}
       {navigation}
-      {screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
+      {screen === 'progress' ? <PublicProgress /> : screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
         <button className="film-button account-film-button" type="button"
           aria-label={playing ? 'Pause background video' : 'Play background video'}
           onClick={() => setPlaying(!playing)}>
@@ -462,11 +468,23 @@ export default function App() {
         </button></div>}
         {accountEmail || profile ? <form className="flow-card" onSubmit={updateProfile}>
           <label className="field">Name <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} autoComplete="name" /></label>
+          <label className="field">Name on the public leaderboard
+            <select value={visibility ?? ''} onChange={event => {
+              const value = event.target.value;
+              setVisibility(value === 'anonymous' || value === 'named' ? value : undefined);
+            }}>
+              <option value="" disabled>Choose how to appear</option>
+              <option value="anonymous">Stay anonymous</option>
+              <option value="named">Show my profile name</option>
+            </select>
+          </label>
+          <p className="leaderboard-choice-hint">Your name stays private until you save “Show my profile name.” You can change this anytime.</p>
           {profile?.role !== 'staff' && <details className="disclosure optional-fields"><summary>Staff access <ChevronDown size={17} /></summary>
             <div className="disclosure-body"><label className="field">Staff invite code <input type="password" value={invite} maxLength={160} onChange={(event) => setInvite(event.target.value)} autoComplete="off" /></label></div>
           </details>}
           <div className="flow-actions"><button type="submit" className="dark-button" disabled={profileBusy}>{profile ? 'Save profile' : 'Create profile'}</button></div>
         </form> : null}
+        {(accountEmail || profile) && <CivicBadges count={cases.length} />}
         {profileError && <p className="form-error" role="alert">{profileError}</p>}
         </div>
       </section> : inStaff && profile?.role !== 'staff' ? <section className="flow-shell"><header className="flow-header"><h1 ref={heading} tabIndex={-1}>Staff access</h1><p>Enter a staff invite code in your account to open the dashboard.</p></header><button className="dark-button" onClick={() => navigate('account')}>Open account</button></section> : inReport ? <section className="flow-shell" aria-labelledby="flow-title">
