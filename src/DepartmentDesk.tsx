@@ -12,18 +12,20 @@ async function request<T>(path: string, body?: object): Promise<T> {
   return value;
 }
 
-export function TeamAccess({accountEmail,onOwnAccessChanged}:{accountEmail:string|null;onOwnAccessChanged:(open:boolean)=>Promise<void>}) {
+export function TeamAccess({accountEmail}:{accountEmail:string|null}) {
   const [message,setMessage] = useState('');
   return <details className="surface disclosure"><summary>Manage department access</summary>
     <form className="disclosure-body" onSubmit={async event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
       try {
+        if (data.get('department') && String(data.get('email')).trim().toLowerCase() === accountEmail?.toLowerCase()) {
+          setMessage('Use a separate Google account for department access.');
+          return;
+        }
         await request('/api/department-members',Object.fromEntries(data));
         setMessage('Department access updated.');
-        if (String(data.get('email')).toLowerCase() === accountEmail?.toLowerCase()) {
-          await onOwnAccessChanged(Boolean(data.get('department')));
-        }
+
       } catch (error) { setMessage((error as Error).message); }
     }}>
       <label className="field">Google account email <input name="email" type="email" required /></label>
@@ -106,7 +108,7 @@ export function DepartmentDesk() {
   const visible = cases.filter(issue => !ward || wardLabel(issue.ward) === ward);
   const active = visible.find(issue => issue.id === selected);
   return <section className="flow-shell">
-    <header className="flow-header"><h1>Department inbox</h1><p>{data?.department}</p></header>
+    <header className="flow-header"><h1>Department inbox</h1><p>{data ? `Showing cases assigned to ${data.department}` : 'Loading your team…'}</p></header>
     <button className="outline-button" onClick={() => void refresh()}>Refresh inbox</button>
     {error && <p role="alert">{error}</p>}
     {data && <>
