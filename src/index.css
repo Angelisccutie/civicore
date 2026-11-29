@@ -640,3 +640,9 @@ svg { flex-shrink: 0; }
 @media (max-width:640px) {
   .civic-footer-inner { grid-template-columns:1fr; }
 }
+
+.staff-bento { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; align-items:start; margin-bottom:14px; }
+.staff-bento h2 { margin:0; font-size:20px; font-weight:650; }
+.staff-bento > .surface:not(.disclosure) { padding:15px 17px; }
+.staff-bento details[open] { grid-column:1/-1; }
+@media (max-width:550px) { .staff-bento { grid-template-columns:1fr; } }

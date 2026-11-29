@@ -1,11 +1,12 @@
 import { categories, department, departments, type Action, type CivicCase, type Draft } from '../src/cases';
 import { findWard, type Point, type Wards } from '../src/geo';
 import type { Tender } from '../src/tenders';
+import type { Profile } from '../src/profiles';
 
 type Statement = {bind: (...values: (string|number)[]) => Statement; first: <T>() => Promise<T|null>; all: <T>() => Promise<{results:T[]}>; run: () => Promise<{meta:{changes:number}}>};
 type Bucket = {put: (key:string, body:ArrayBuffer, options:object) => Promise<unknown>; get: (key:string) => Promise<null|{body:ReadableStream}>; head: (key:string) => Promise<unknown|null>};
-type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string };
-type Row = { id:string; created_at:string; version:number; document:string };
+type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string; STAFF_INVITE_CODE?: string };
+type Row = { owner:string; id:string; created_at:string; version:number; document:string };
 let wards: Promise<Wards> | undefined;
 const maxPhoto = 950000;
 const photoId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -84,11 +85,46 @@ function transition(issue: CivicCase, action: Action): string | undefined {
   }
 }
 
+async function sameCode(left: string, right: string) {
+  const encode = (value: string) => crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
+  const [a,b] = (await Promise.all([encode(left),encode(right)])).map((bytes) => new Uint8Array(bytes));
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
+  return difference === 0;
+}
+
 async function api(request: Request, env: Env, path: string) {
   const owner = request.headers.get('oai-authenticated-user-id') ?? (env.LOCAL_DEV === '1' ? 'local-preview' : '');
   if (!owner) return bad('Sign in to use CIVICORE.',401);
   if (request.method !== 'GET' && request.headers.get('Origin') !== new URL(request.url).origin) return bad('Invalid request origin.',403);
-  if (path === '/api/tender-projects') return tenderRecords(request,env,owner);
+  const email = request.headers.get('oai-authenticated-user-email');
+  const profile = await env.DB.prepare('SELECT name,email,role FROM profiles WHERE id=?').bind(owner).first<Profile>();
+  const staff = profile?.role === 'staff';
+  if (path === '/api/profile' && request.method === 'GET') return response({profile,email});
+  if (path === '/api/profile' && request.method === 'POST') {
+    const body = await parse(request);
+    if (!bounded(body.name,100)) return bad('Enter your name.');
+    let role = profile?.role ?? 'resident';
+    if (body.invite) {
+      if (!env.STAFF_INVITE_CODE || env.STAFF_INVITE_CODE.length < 24 ||
+          !bounded(body.invite,160) || !await sameCode(body.invite.trim(),env.STAFF_INVITE_CODE)) {
+        return bad('This staff invite could not be verified.',403);
+      }
+      role = 'staff';
+    }
+    const name = body.name.trim();
+    await env.DB.prepare("INSERT INTO profiles (id,name,email,role) VALUES (?,?,NULLIF(?,''),?) ON CONFLICT (id) DO UPDATE SET name=excluded.name,email=COALESCE(excluded.email,profiles.email),role=CASE WHEN excluded.role='staff' THEN 'staff' ELSE profiles.role END").bind(owner,name,email ?? '',role).run();
+    return response({name,email:email ?? profile?.email ?? null,role});
+  }
+  if (path === '/api/staff/reports' && request.method === 'GET') {
+    if (!staff) return bad('Staff access required.',403);
+    const before = new URL(request.url).searchParams.get('before');
+    const {results} = before
+      ? await env.DB.prepare('SELECT owner,id,created_at,version,document FROM reports WHERE id IN (SELECT id FROM reports WHERE (created_at,id)<(SELECT created_at,id FROM reports WHERE id=?) ORDER BY created_at DESC,id DESC LIMIT 100) ORDER BY created_at DESC,id DESC').bind(before).all<Row>()
+      : await env.DB.prepare('SELECT owner,id,created_at,version,document FROM reports ORDER BY created_at DESC,id DESC LIMIT 100').all<Row>();
+    return response({cases:results.map(fromRow),next:results.length === 100 ? results.at(-1)?.id : null});
+  }
+  if (path === '/api/tender-projects') return staff ? tenderRecords(request,env,owner) : bad('Staff access required.',403);
 
   if (path === '/api/photos' && request.method === 'POST') {
     const length = Number(request.headers.get('Content-Length'));
@@ -103,7 +139,11 @@ async function api(request: Request, env: Env, path: string) {
   if (path.startsWith('/api/photos/') && request.method === 'GET') {
     const key = path.slice('/api/photos/'.length);
     if (!photoId.test(key)) return bad('Photo not found.',404);
-    const image = await env.BUCKET.get(`${owner}/${key}`);
+    let image = await env.BUCKET.get(`${owner}/${key}`);
+    if (!image && staff) {
+      const report = await env.DB.prepare("SELECT owner FROM reports WHERE json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? LIMIT 1").bind(path,path).first<{owner:string}>();
+      if (report) image = await env.BUCKET.get(`${report.owner}/${key}`);
+    }
     return image ? new Response(image.body,{headers:{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff'}}) : bad('Photo not found.',404);
   }
   if (path === '/api/reports' && request.method === 'GET') {
@@ -116,6 +156,10 @@ async function api(request: Request, env: Env, path: string) {
     const ward = findWard(await getWards(request,env),body.pin);
     if (!ward) return bad('Choose a location within a Greater Bengaluru ward.');
     if (body.photo && !await hasPhoto(body.photo,owner,env)) return bad('Invalid report photo.');
+    if (email) {
+      await env.DB.prepare('INSERT INTO profiles (id,name,email) VALUES (?,?,?) ON CONFLICT (id) DO UPDATE SET email=excluded.email')
+        .bind(owner,profile?.name ?? email.split('@')[0],email).run();
+    }
     const id = crypto.randomUUID();
     const createdAt = now();
     const document: Omit<CivicCase,'id'|'createdAt'|'version'> = {
@@ -129,17 +173,29 @@ async function api(request: Request, env: Env, path: string) {
   const id = path.slice('/api/reports/'.length);
   if (path.startsWith('/api/reports/') && photoId.test(id) && request.method === 'PATCH') {
     const body = await parse(request);
-    const row = await env.DB.prepare('SELECT id, created_at, version, document FROM reports WHERE owner=? AND id=?').bind(owner,id).first<Row>();
-    if (!row) return bad('Case not found.',404);
+    const residentAction = body.type === 'reopen' || body.type === 'details';
+    if (!staff && !residentAction) return bad('Staff access required.',403);
+    const row = await env.DB.prepare('SELECT owner,id,created_at,version,document FROM reports WHERE id=?').bind(id).first<Row>();
+    if (!row || (residentAction && row.owner !== owner)) return bad('Case not found.',404);
     if (body.version !== row.version) return bad('The case changed. Refresh and try again.',409);
     if (body.type === 'resolve' && !await hasPhoto(body.value,owner,env)) return bad('Upload a completion photo first.');
     const issue = fromRow(row);
     const message = transition(issue,body as Action);
     if (!message) return bad('That action is unavailable for this case.',409);
+    if (body.type === 'resolve' && row.owner !== owner && typeof body.value === 'string') {
+      const key = body.value.slice('/api/photos/'.length);
+      const photo = await env.BUCKET.get(`${owner}/${key}`);
+      if (!photo) return bad('Upload a completion photo first.');
+      await env.BUCKET.put(`${row.owner}/${key}`,await new Response(photo.body).arrayBuffer(),{httpMetadata:{contentType:'image/jpeg'}});
+    }
     issue.timeline.push({date:now(),message});
     const {id: caseID, createdAt, version, ...document} = issue;
-    const result = await env.DB.prepare('UPDATE reports SET document=?,version=version+1 WHERE owner=? AND id=? AND version=?').bind(JSON.stringify(document),owner,caseID,version).run();
-    return result.meta.changes ? response({...document,id:caseID,createdAt,version:version+1}) : bad('The case changed. Refresh and try again.',409);
+    const result = await env.DB.prepare('UPDATE reports SET document=?,version=version+1 WHERE owner=? AND id=? AND version=?').bind(JSON.stringify(document),row.owner,caseID,version).run();
+    if (!result.meta.changes) return bad('The case changed. Refresh and try again.',409);
+    const reporter = body.type === 'resolve'
+      ? await env.DB.prepare('SELECT email FROM profiles WHERE id=?').bind(row.owner).first<{email:string|null}>()
+      : null;
+    return response({...document,id:caseID,createdAt,version:version+1,reporterEmail:reporter?.email ?? null});
   }
   return bad('Not found.',404);
 }

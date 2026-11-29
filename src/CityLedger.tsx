@@ -122,10 +122,6 @@ function TenderView() {
   </div>;
 }
 
-export default function CityLedger() {
-  const [tenders,setTenders] = useState(false);
-  return <>
-    <div className="ledger-switch ledger-nav" aria-label="Budget and tender views"><button type="button" aria-pressed={!tenders} onClick={() => setTenders(false)}>Budget</button><button type="button" aria-pressed={tenders} onClick={() => setTenders(true)}>Tenders &amp; rankings</button></div>
-    {tenders ? <TenderView /> : <BudgetView />}
-  </>;
+export default function CityLedger({staff = false}: {staff?:boolean}) {
+  return staff ? <TenderView /> : <BudgetView />;
 }

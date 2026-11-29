@@ -1,9 +1,10 @@
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, Check, ChevronDown, FileText, MapPin, Menu, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, Check, ChevronDown, FileText, MapPin, Menu, UserRound, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
 import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
 import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './geo';
-import { changeCase, createCase, getCases, uploadPhoto } from './api';
+import { changeCase, createCase, getCases, getProfile, getStaffCases, saveProfile, uploadPhoto } from './api';
 import { suggestPhoto, suggestText } from './assist';
+import type { Profile } from './profiles';
 import ThemeToggle from './ThemeToggle';
 import MagnificationDock from './MagnificationDock';
 
@@ -11,16 +12,17 @@ const WardMap = lazy(() => import('./Map'));
 const CityLedger = lazy(() => import('./CityLedger'));
 
 type View = 'Resident tracker' | 'Ward dashboard' | 'Budget & tenders';
-type Screen = 'home' | 'location' | 'review' | View;
+type Screen = 'home' | 'account' | 'location' | 'review' | View;
 const links = [
   { screen:'Resident tracker', label:'My reports', icon:MapPin, hash:'#my-reports' },
   { screen:'Budget & tenders', label:'Budget & tenders', icon:FileText, hash:'#budget' },
 ] as const;
 const hashes: Record<Screen, string> = {
-  home:'', location:'#report-location', review:'#report-review',
+  home:'', account:'#account', location:'#report-location', review:'#report-review',
   'Resident tracker':'#my-reports', 'Ward dashboard':'#ward-dashboard', 'Budget & tenders':'#budget',
 };
 function browserScreen(hasDraft = false, hasPin = false): Screen {
+  if (location.hash === '#account') return 'account';
   if (location.hash === '#public-records') return 'Budget & tenders';
   if (location.hash === hashes['Ward dashboard']) return 'Ward dashboard';
   if (location.hash === hashes.review && hasDraft && hasPin) return 'review';
@@ -55,19 +57,35 @@ export default function App() {
   const heading = useRef<HTMLHeadingElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const menuArea = useRef<HTMLDivElement>(null);
+  const [profile, setProfile] = useState<Profile|null>(null);
+  const [accountEmail,setAccountEmail] = useState<string|null>(null);
+  const [profileError,setProfileError] = useState('');
+  const [profileBusy,setProfileBusy] = useState(false);
+  const [name,setName] = useState('');
+  const [invite,setInvite] = useState('');
+  const [staffReports,setStaffReports] = useState<CivicCase[]>([]);
+  const [staffCursor,setStaffCursor] = useState<string|null>(null);
+  const [staffFilter,setStaffFilter] = useState('All reports');
+  const [staffLoading,setStaffLoading] = useState(false);
+  const [staffError,setStaffError] = useState('');
+  const [completionDraft,setCompletionDraft] = useState<{id:string;url:string}>();
   const heroPrompt = useRef<HTMLTextAreaElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const newestPhoto = useRef<File | undefined>(undefined);
   const draftState = useRef({hasDraft:false,hasPin:false});
 
-  const issue = cases.find(({id}) => id === selectedId) ?? cases[0];
+  const inStaff = screen === 'Ward dashboard';
+  const filteredStaff = staffReports
+    .filter((item) => staffFilter === 'All reports' || (staffFilter === 'Resolved' ? item.status === 'Resolved' : item.status !== 'Resolved'))
+    .sort((a,b) => Number(a.status === 'Resolved') - Number(b.status === 'Resolved') || Number(priority(b).level === 'High') - Number(priority(a).level === 'High'));
+  const available = inStaff ? filteredStaff : cases;
+  const issue = available.find(({id}) => id === selectedId) ?? available[0];
   const suggestion = suggestText(description);
   const category = categoryOverride ?? suggestion.category;
   const hazard = hazardOverride ?? false;
   const ward = findWard(wards,pin);
   const duplicate = pin && category !== 'Other' && cases.find((item) => item.status !== 'Resolved' && item.category === category && distanceMeters(item.pin,pin) < 75);
-  const queue = [...cases].sort((a,b) => Number(a.status === 'Resolved') - Number(b.status === 'Resolved') || priority(b).score - priority(a).score);
   const view = screen === 'Ward dashboard' || screen === 'Budget & tenders' ? screen : 'Resident tracker';
   const inReport = screen === 'location' || screen === 'review';
   const isHome = screen === 'home';
@@ -85,7 +103,15 @@ export default function App() {
     return () => controller.abort();
   }, [loadWards]);
 
-  useEffect(() => { void refreshCases(); }, []);
+  useEffect(() => {
+    void refreshCases();
+    void getProfile().then(({profile,email}) => { setProfile(profile); setAccountEmail(email); setName(profile?.name ?? ''); })
+      .catch(() => setProfileError('Could not load your profile.'));
+  }, []);
+  useEffect(() => {
+    setStaffError('');
+    if (inStaff && profile?.role === 'staff') void loadStaff();
+  }, [inStaff,profile?.role]);
   useEffect(() => {
     const onPop = () => {
       setShowMenu(false);
@@ -130,6 +156,30 @@ export default function App() {
     try { setCases(await getCases()); }
     catch (error) { setCaseError((error as Error).message); }
     finally { setLoadingCases(false); }
+  }
+
+  async function loadStaff(before?: string) {
+    setStaffLoading(true);
+    setStaffError('');
+    try {
+      const page = await getStaffCases(before);
+      setStaffReports((current) => before ? [...current,...page.cases.filter((item) => !current.some(({id}) => id === item.id))] : page.cases);
+      setStaffCursor(page.next);
+    } catch (error) { setStaffError((error as Error).message); }
+    finally { setStaffLoading(false); }
+  }
+
+  async function updateProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setProfileBusy(true);
+    setProfileError('');
+    try {
+      const updated = await saveProfile(name,invite);
+      setProfile(updated);
+      setInvite('');
+      navigate(updated.role === 'staff' ? 'Ward dashboard' : 'home');
+    } catch (error) { setProfileError((error as Error).message); }
+    finally { setProfileBusy(false); }
   }
 
   function navigate(next: Screen) {
@@ -210,8 +260,22 @@ export default function App() {
     try {
       const operation = image ? {type:'resolve' as const,value:await uploadPhoto(image)} : action;
       const updated = await changeCase(issue,operation);
-      setCases((current) => current.map((item) => item.id === updated.id ? updated : item));
-      setNotice(updated.timeline.at(-1)?.message ?? 'Case updated');
+      const {reporterEmail,...saved} = updated;
+      setStaffReports((current) => current.map((item) => item.id === saved.id ? saved : item));
+      setCases((current) => current.map((item) => item.id === saved.id ? saved : item));
+      if (action.type === 'resolve') {
+        if (reporterEmail) {
+          const subject = encodeURIComponent(`CIVICORE report ${caseId(saved.id)} resolved`);
+          const link = new URL('/#my-reports',location.origin).href;
+          const body = encodeURIComponent(`Hello, your CIVICORE complaint "${saved.title}" has been resolved. The completion photo is available in My Reports: ${link}`);
+          const url = `mailto:${encodeURIComponent(reporterEmail)}?subject=${subject}&body=${body}`;
+          setCompletionDraft({id:saved.id,url});
+          window.location.assign(url);
+        } else {
+          setNotice('Case closed. A reporter email is unavailable for this report.');
+        }
+      }
+      if (action.type !== 'resolve' || reporterEmail) setNotice(updated.timeline.at(-1)?.message ?? 'Case updated');
       if (action.type === 'resolve') setRepairPhoto(undefined);
     } catch (error) { setCaseError((error as Error).message); }
     finally { setPending(false); }
@@ -225,6 +289,8 @@ export default function App() {
       <button ref={menuButton} className="app-menu-button" type="button" aria-label={showMenu ? 'Close navigation' : 'Open navigation'} aria-controls="app-menu" aria-expanded={showMenu} onClick={() => setShowMenu(!showMenu)}>{showMenu ? <X size={22} /> : <Menu size={22} />}</button>
       </MagnificationDock>
       {showMenu && <nav id="app-menu" className="app-menu" aria-label="Main navigation">
+        <button type="button" onClick={() => navigate('account')}><UserRound size={17} /> Account</button>
+        {profile?.role === 'staff' && <button type="button" onClick={() => navigate('Ward dashboard')}><Building2 size={17} /> Staff dashboard</button>}
         {links.map(({screen:next,label,icon:Icon}) => <button key={next} type="button" onClick={() => navigate(next)} aria-current={screen === next ? 'page' : undefined}><Icon size={17} /> {label}</button>)}
       </nav>}
     </div>
@@ -255,7 +321,17 @@ export default function App() {
       </div>
     </section> : <>
       {navigation}
-      {inReport ? <section className="flow-shell" aria-labelledby="flow-title">
+      {screen === 'account' ? <section className="flow-shell" aria-labelledby="account-title">
+        <header className="flow-header"><h1 id="account-title" tabIndex={-1} ref={heading}>CIVICORE account</h1><p>{accountEmail ?? 'Sign in to set up your profile.'}</p></header>
+        {accountEmail || profile ? <form className="surface flow-card" onSubmit={updateProfile}>
+          <label className="field">Name <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} autoComplete="name" /></label>
+          {profile?.role !== 'staff' && <details className="disclosure optional-fields"><summary>Staff access <ChevronDown size={17} /></summary>
+            <div className="disclosure-body"><label className="field">Staff invite code <input type="password" value={invite} maxLength={160} onChange={(event) => setInvite(event.target.value)} autoComplete="off" /></label></div>
+          </details>}
+          <div className="flow-actions"><button type="submit" className="dark-button" disabled={profileBusy}>{profile ? 'Save profile' : 'Create profile'}</button></div>
+        </form> : <a className="dark-button" href="/signin-with-chatgpt?return_to=%2F%23account" target="_top">Continue with ChatGPT</a>}
+        {profileError && <p className="form-error" role="alert">{profileError}</p>}
+      </section> : inStaff && profile?.role !== 'staff' ? <section className="flow-shell"><header className="flow-header"><h1 ref={heading} tabIndex={-1}>Staff access</h1><p>Enter a staff invite code in your account to open the dashboard.</p></header><button className="dark-button" onClick={() => navigate('account')}>Open account</button></section> : inReport ? <section className="flow-shell" aria-labelledby="flow-title">
         <button className="text-back" type="button" disabled={pending} onClick={() => navigate(screen === 'location' ? 'home' : 'location')}><ArrowLeft size={17} /> {screen === 'location' ? 'Edit complaint' : 'Back to location'}</button>
         <header className="flow-header">
           <p className="eyebrow">Step {screen === 'location' ? '1' : '2'} of 2</p>
@@ -296,15 +372,21 @@ export default function App() {
       </section> : <section className="workspace container app-workspace" aria-labelledby="workspace-title">
         <button className="text-back" type="button" onClick={() => navigate('home')}><ArrowLeft size={17} /> Home</button>
         <header className="flow-header workspace-header">
-          <h1 id="workspace-title" ref={heading} tabIndex={-1}>{view === 'Resident tracker' ? 'My reports' : view}</h1>
-          {view !== 'Budget & tenders' && <button className="outline-button" type="button" onClick={refreshCases}>Refresh</button>}
+          <h1 id="workspace-title" ref={heading} tabIndex={-1}>{view === 'Resident tracker' ? 'My reports' : inStaff ? 'Staff control center' : view}</h1>
+          {view !== 'Budget & tenders' && <button className="outline-button" type="button" onClick={() => inStaff ? loadStaff() : refreshCases()}>Refresh</button>}
         </header>
+      {inStaff && <div className="staff-bento">
+        <section className="surface"><h2>Report queue</h2><label className="field">Show <select value={staffFilter} onChange={(event) => setStaffFilter(event.target.value)}><option>All reports</option><option>Open</option><option>Resolved</option></select></label>
+        {staffCursor && <button className="outline-button section-action" disabled={staffLoading} onClick={() => loadStaff(staffCursor ?? undefined)}>Load more reports</button>}
+        {staffError && <p role="alert">{staffError}</p>}</section>
+        <details className="surface disclosure"><summary>Contractor rankings <ChevronDown size={17} /></summary><div className="disclosure-body"><Suspense fallback={<p>Loading rankings…</p>}><CityLedger staff /></Suspense></div></details>
+      </div>}
       {caseError && view !== 'Budget & tenders' && <p className="form-error" role="alert">{caseError}</p>}
 
       {view === 'Budget & tenders' ? <Suspense fallback={<p role="status">Loading budget…</p>}><CityLedger /></Suspense> : !issue ? <div className="surface empty">
-        <MapPin size={25} /><h3>{loadingCases ? 'Loading saved reports…' : 'No reports to show yet'}</h3>
-        <p>{loadingCases ? 'Checking the report database.' : 'Start by describing a Bengaluru civic issue and selecting the location.'}</p>
-        {!loadingCases && <button className="dark-button" onClick={() => navigate('home')}>Report an issue <ArrowRight size={16} /></button>}
+        <MapPin size={25} /><h3>{(inStaff ? staffLoading : loadingCases) ? 'Loading saved reports…' : 'No reports to show yet'}</h3>
+        <p>{(inStaff ? staffLoading : loadingCases) ? 'Checking the report database.' : inStaff ? 'Reports that match the selected filter will appear here.' : 'Start by describing a Bengaluru civic issue and selecting the location.'}</p>
+        {!inStaff && !loadingCases && <button className="dark-button" onClick={() => navigate('home')}>Report an issue <ArrowRight size={16} /></button>}
       </div> : <>
         {cases.length > 1 && view === 'Resident tracker' && <label className="field tracker-picker">Choose a report
           <select value={issue.id} onChange={(event) => selectIssue(event.target.value)}>
@@ -312,8 +394,8 @@ export default function App() {
           </select>
         </label>}
         {view === 'Ward dashboard' && <details className="surface disclosure queue">
-          <summary>Ward queue <span className="status">{queue.filter(({status}) => status !== 'Resolved').length} open</span><ChevronDown size={17} /></summary>
-          <div className="disclosure-body queue-list">{queue.map((item) => <button type="button" key={item.id} aria-current={item.id === issue.id ? 'true' : undefined} onClick={() => selectIssue(item.id)}>
+          <summary>Ward queue <span className="status">{filteredStaff.filter(({status}) => status !== 'Resolved').length} open</span><ChevronDown size={17} /></summary>
+          <div className="disclosure-body queue-list">{filteredStaff.map((item) => <button type="button" key={item.id} aria-current={item.id === issue.id ? 'true' : undefined} onClick={() => selectIssue(item.id)}>
             <span><strong>{item.title}</strong><small>{wardLabel(item.ward)} · {item.status}</small></span><span className={`status ${priority(item).level === 'High' ? 'status-high' : ''}`}>{priority(item).level}</span>
           </button>)}</div>
         </details>}
@@ -336,6 +418,15 @@ export default function App() {
             <summary>Case timeline <ChevronDown size={17} /></summary>
             <div className="disclosure-body"><ol className="timeline">{issue.timeline.map(({date,message},index) => <li key={index}>{message}<time dateTime={date}>{showDate.format(new Date(date))} IST</time></li>)}</ol></div>
           </details>
+          {!inStaff && issue.status === 'Awaiting details' && <form className="surface" onSubmit={(event) => {
+            event.preventDefault();
+            const value = new FormData(event.currentTarget).get('details');
+            if (typeof value === 'string' && value.trim()) void apply({type:'details',value});
+          }}>
+            <label className="field">Add requested details<textarea name="details" required maxLength={400} rows={3} /></label>
+            <button className="dark-button section-action" disabled={pending}>Send details</button>
+          </form>}
+          {!inStaff && issue.status === 'Resolved' && <button className="outline-button" disabled={pending} onClick={() => apply({type:'reopen'})}>Reopen report</button>}
           {view === 'Ward dashboard' && <article className="surface">
               <div className="case-header"><h3>Ward actions</h3><span className={`status ${priority(issue).level === 'High' ? 'status-high' : ''}`}>{priority(issue).level} priority</span></div>
               <p>{priority(issue).reason}. This queue is internal to CIVICORE.</p>
@@ -347,8 +438,9 @@ export default function App() {
               </div>}
               {issue.status === 'Assigned' && <div className="repair-actions">
                 <label className="field">Completion photo <input type="file" accept="image/*" onChange={(event) => setRepairPhoto(event.target.files?.[0])} /></label>
-                <button className="dark-button section-action" disabled={pending || !repairPhoto} onClick={() => apply({type:'resolve',value:''},repairPhoto)}>Resolve case <Check size={16} /></button>
+                <button className="dark-button section-action" disabled={pending || !repairPhoto} onClick={() => apply({type:'resolve',value:''},repairPhoto)}>Close case &amp; draft email <Check size={16} /></button>
               </div>}
+              {completionDraft?.id === issue.id && <a className="inline-link section-action" href={completionDraft.url}>Open completion email draft</a>}
             </article>}
         </div>
       </>}
