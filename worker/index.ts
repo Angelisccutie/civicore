@@ -6,7 +6,7 @@ import { googleSessionCookie, readGoogleSession, verifyGoogleToken } from './goo
 
 type Statement = {bind: (...values: (string|number)[]) => Statement; first: <T>() => Promise<T|null>; all: <T>() => Promise<{results:T[]}>; run: () => Promise<{meta:{changes:number}}>};
 type Bucket = {put: (key:string, body:ArrayBuffer, options:object) => Promise<unknown>; get: (key:string) => Promise<null|{body:ReadableStream}>; head: (key:string) => Promise<unknown|null>};
-type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string; STAFF_INVITE_CODE?: string };
+type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string; STAFF_INVITE_CODE?: string; DEMO_STAFF_OWNER_EMAIL?: string };
 type Row = { owner:string; id:string; created_at:string; version:number; document:string };
 let wards: Promise<Wards> | undefined;
 const maxPhoto = 950000;
@@ -131,10 +131,14 @@ async function api(request: Request, env: Env, path: string) {
     if (!bounded(body.name,100)) return bad('Enter your name.');
     let role = profile?.role ?? 'resident';
     if (body.invite) {
-      if (!env.STAFF_INVITE_CODE || env.STAFF_INVITE_CODE.length < 24 ||
-          !bounded(body.invite,160) || !await sameCode(body.invite.trim(),env.STAFF_INVITE_CODE)) {
-        return bad('This staff invite could not be verified.',403);
-      }
+      if (!bounded(body.invite,160)) return bad('This staff invite could not be verified.',403);
+      const invite = body.invite.trim();
+      const demoOwnerEmail = env.DEMO_STAFF_OWNER_EMAIL?.toLowerCase();
+      const demoOwner = Boolean(demoOwnerEmail && nativeOwner === owner &&
+        nativeEmail?.toLowerCase() === demoOwnerEmail && email?.toLowerCase() === demoOwnerEmail);
+      const validInvite = invite === '1234' ? demoOwner :
+        Boolean(env.STAFF_INVITE_CODE && env.STAFF_INVITE_CODE.length >= 24 && await sameCode(invite,env.STAFF_INVITE_CODE));
+      if (!validInvite) return bad('This staff invite could not be verified.',403);
       role = 'staff';
     }
     const name = body.name.trim();
