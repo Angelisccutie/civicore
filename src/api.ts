@@ -2,9 +2,16 @@ import type { Action, CivicCase, Draft, StaffCase } from './cases';
 import type { Tender } from './tenders';
 import type { Profile } from './profiles';
 
+async function readJson(response: Response) {
+  if (!response.headers.get('Content-Type')?.includes('application/json')) {
+    throw new Error('The CIVICORE API is unavailable on this deployment.');
+  }
+  return response.json();
+}
+
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url,init);
-  const content = await response.json();
+  const content = await readJson(response);
   if (!response.ok) throw new Error(content.error || 'The request failed.');
   return content;
 }
@@ -14,7 +21,7 @@ export async function syncGoogleSession(token: string|null) {
   const response = await fetch('/api/google-session',token ? {
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),
   } : {method:'DELETE'});
-  if (!response.ok) throw new Error((await response.json()).error || 'Unable to update your sign-in.');
+  if (!response.ok) throw new Error((await readJson(response)).error || 'Unable to update your sign-in.');
 }
 export const saveProfile = (name:string,invite:string) => json<Profile>('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,invite})});
 export const getStaffCases = (filter:string,before?:string) => json<{cases:StaffCase[];next:string|null}>(`/api/staff/reports?${new URLSearchParams({filter,...(before ? {before} : {})})}`);
