@@ -18,7 +18,7 @@ const now = () => new Date().toISOString();
 const bounded = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 type StoredCase = Omit<StaffCase,'duplicateCount'>;
 const fromRow = (row: Row): StoredCase => ({...JSON.parse(row.document),id:row.id,createdAt:row.created_at,version:row.version});
-function residentCase({priorityOverride,reviewOutcome,followUp,...issue}: StoredCase): CivicCase { return issue; }
+function residentCase({priorityOverride,reviewOutcome,followUp,departmentWork,...issue}: StoredCase): CivicCase { return issue; }
 async function hasPhoto(url: unknown, owner: string, env: Env) {
   if (typeof url !== 'string' || !photoPath.test(url)) return false;
   const key = `${owner}/${url.slice('/api/photos/'.length)}`;
@@ -97,6 +97,7 @@ function transition(issue: StoredCase, action: Action): string | undefined {
       return `Details added: ${action.value.trim()}`;
     case 'route':
       if (issue.status === 'Resolved' || !departments.includes(action.value)) return;
+      if (issue.department !== action.value) delete issue.departmentWork;
       issue.department = action.value;
       return `Suggested team changed to ${action.value}`;
     case 'escalate':
@@ -192,7 +193,68 @@ async function api(request: Request, env: Env, path: string) {
   const profile = await env.DB.prepare('SELECT name,email,role,contributor_visibility AS contributorVisibility FROM profiles WHERE id=?').bind(owner).first<Profile>();
   const staff = profile?.role === 'staff';
   const demoBadges = Boolean(google && env.DEMO_BADGE_EMAILS?.split(',').includes(google.email.toLowerCase()));
-  if (path === '/api/profile' && request.method === 'GET') return response({profile:profile && {...profile,demoBadges},email});
+  const membership = google ? await env.DB.prepare('SELECT department FROM department_members WHERE email=?')
+    .bind(google.email.toLowerCase()).first<{department:string}>() : null;
+
+  if (path === '/api/department-members' && request.method === 'POST') {
+    if (!staff) return bad('Staff access required.',403);
+    const body = await parse(request);
+    if (typeof body.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email) || body.email.length > 254 ||
+        typeof body.department !== 'string' || (body.department !== '' && !departments.includes(body.department))) return bad('Enter a Google email and select a department.');
+    const member = body.email.toLowerCase();
+    if (body.department) await env.DB.prepare('INSERT INTO department_members VALUES (?,?) ON CONFLICT(email) DO UPDATE SET department=excluded.department').bind(member,body.department).run();
+    else await env.DB.prepare('DELETE FROM department_members WHERE email=?').bind(member).run();
+    return response({ok:true});
+  }
+  if (path === '/api/department-inbox' && request.method === 'GET') {
+    if (!membership) return bad('Department access required.',403);
+    const {results} = await env.DB.prepare(
+      "SELECT * FROM reports WHERE json_extract(document,'$.department')=? AND json_extract(document,'$.departmentWork') IS NOT NULL ORDER BY created_at DESC"
+    ).bind(membership.department).all<Row>();
+    return response({department:membership.department,cases:results.map(row => {
+      const issue = fromRow(row);
+      return {...residentCase(issue),departmentWork:issue.departmentWork};
+    })});
+  }
+  const workId = path.match(/^\/api\/department-work\/([a-f0-9-]+)$/)?.[1];
+  if (workId && photoId.test(workId) && request.method === 'POST') {
+    if (!staff && !membership) return bad('Department access required.',403);
+    const body = await parse(request);
+    const row = await env.DB.prepare('SELECT * FROM reports WHERE id=?').bind(workId).first<Row>();
+    if (!row) return bad('Case not found.',404);
+    const issue = fromRow(row);
+    const staffChannel = staff && body.channel === 'staff';
+    if (!staffChannel && membership?.department !== issue.department) return bad('Case not found.',404);
+    if (body.version !== row.version) return bad('The case changed. Refresh and try again.',409);
+    if (issue.status === 'Resolved') return bad('This case is closed.',409);
+    if (!bounded(body.note,500)) return bad('Enter a note of up to 500 characters.');
+    const work = issue.departmentWork;
+    if (body.action === 'assign' && staffChannel && !work && ['Submitted','Reopened','Assigned'].includes(issue.status)) {
+      issue.status = 'Assigned';
+      issue.departmentWork = {stage:'New',messages:[]};
+      issue.timeline.push({date:now(),message:`Assigned in CIVICORE to ${issue.department}`});
+    } else if (!work) return bad('The case has not been assigned.',409);
+    else if (body.action === 'return' && staffChannel && work.stage === 'For review') {
+      work.stage = 'In progress';
+      delete work.photo;
+    } else if (body.action === 'submit' && !staffChannel && work.stage !== 'For review') {
+      if (typeof body.photo !== 'string' || !await hasPhoto(body.photo,owner,env)) return bad('Upload a completion photo.');
+      const key = body.photo.slice('/api/photos/'.length);
+      const photo = await getPhoto(`${owner}/${key}`,env);
+      if (!photo) return bad('Upload a completion photo.');
+      await putPhoto(`${row.owner}/${key}`,await new Response(photo).arrayBuffer(),env);
+      work.photo = body.photo;
+      work.stage = 'For review';
+    } else if (body.action === 'acknowledge' && !staffChannel && work.stage === 'New') work.stage = 'In progress';
+    else if (body.action !== 'message') return bad('Action unavailable.',409);
+    const next = issue.departmentWork!;
+    if (next.messages.length >= 200) return bad('This case has reached its message limit.',409);
+    next.messages.push({by:staffChannel ? 'Staff' : 'Department',text:body.note.trim(),date:now()});
+    const saved = await env.DB.prepare('UPDATE reports SET document=?,version=version+1 WHERE id=? AND version=?')
+      .bind(JSON.stringify(issue),workId,row.version).run();
+    return saved.meta.changes ? response({ok:true}) : bad('The case changed. Refresh and try again.',409);
+  }
+  if (path === '/api/profile' && request.method === 'GET') return response({profile:profile && {...profile,demoBadges,team:membership?.department},email});
   if (path === '/api/profile' && request.method === 'POST') {
     const body = await parse(request);
     if (!bounded(body.name,100)) return bad('Enter your name.');
@@ -216,7 +278,7 @@ async function api(request: Request, env: Env, path: string) {
       return bad('Choose how your name appears in public rankings.');
     }
     await env.DB.prepare("INSERT INTO profiles (id,name,email,role,contributor_visibility) VALUES (?,?,NULLIF(?,''),?,NULLIF(?,'')) ON CONFLICT (id) DO UPDATE SET name=excluded.name,email=COALESCE(excluded.email,profiles.email),role=CASE WHEN excluded.role='staff' THEN 'staff' ELSE profiles.role END,contributor_visibility=COALESCE(excluded.contributor_visibility,profiles.contributor_visibility)").bind(owner,name,email ?? '',role,visibility ?? '').run();
-    return response({name,email:email ?? profile?.email ?? null,role,demoBadges,contributorVisibility:visibility ?? profile?.contributorVisibility ?? null});
+    return response({name,email:email ?? profile?.email ?? null,role,demoBadges,team:membership?.department,contributorVisibility:visibility ?? profile?.contributorVisibility ?? null});
   }
   if (path === '/api/staff/reports' && request.method === 'GET') {
     if (!staff) return bad('Staff access required.',403);
@@ -269,8 +331,8 @@ async function api(request: Request, env: Env, path: string) {
     const key = path.slice('/api/photos/'.length);
     if (!photoId.test(key)) return bad('Photo not found.',404);
     let image = await getPhoto(`${owner}/${key}`,env);
-    if (!image && staff) {
-      const report = await env.DB.prepare("SELECT owner FROM reports WHERE json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? LIMIT 1").bind(path,path).first<{owner:string}>();
+    if (!image && (staff || membership)) {
+      const report = await env.DB.prepare("SELECT owner FROM reports WHERE (json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? OR json_extract(document,'$.departmentWork.photo')=?) AND (?=1 OR (json_extract(document,'$.department')=? AND json_extract(document,'$.departmentWork') IS NOT NULL)) LIMIT 1").bind(path,path,path,staff ? 1 : 0,membership?.department ?? '').first<{owner:string}>();
       if (report) image = await getPhoto(`${report.owner}/${key}`,env);
     }
     return image ? new Response(image,{headers:{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff'}}) : bad('Photo not found.',404);
@@ -307,11 +369,13 @@ async function api(request: Request, env: Env, path: string) {
     const row = await env.DB.prepare('SELECT owner,id,created_at,version,document FROM reports WHERE id=?').bind(id).first<Row>();
     if (!row || (residentAction && row.owner !== owner)) return bad('Case not found.',404);
     if (body.version !== row.version) return bad('The case changed. Refresh and try again.',409);
-    if (body.type === 'resolve' && !await hasPhoto(body.value,owner,env)) return bad('Upload a completion photo first.');
+    const approvedPhoto = staff && typeof body.value === 'string' && fromRow(row).departmentWork?.photo === body.value;
+    if (body.type === 'resolve' && !approvedPhoto && !await hasPhoto(body.value,owner,env)) return bad('Upload a completion photo first.');
     const issue = fromRow(row);
+    if (body.type === 'reopen') delete issue.departmentWork;
     const message = transition(issue,body as Action);
     if (!message) return bad('That action is unavailable for this case.',409);
-    if (body.type === 'resolve' && row.owner !== owner && typeof body.value === 'string') {
+    if (body.type === 'resolve' && !approvedPhoto && row.owner !== owner && typeof body.value === 'string') {
       const key = body.value.slice('/api/photos/'.length);
       const photo = await getPhoto(`${owner}/${key}`,env);
       if (!photo) return bad('Upload a completion photo first.');

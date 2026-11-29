@@ -1,3 +1,4 @@
+import { DepartmentDesk, TeamAccess, WorkThread } from './DepartmentDesk';
 import { CivicBadges, PublicProgress } from './PublicProgress';
 import { wardContact } from './ward-contacts';
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
@@ -15,16 +16,17 @@ const WardMap = lazy(() => import('./Map'));
 const CityLedger = lazy(() => import('./CityLedger'));
 
 type View = 'Resident tracker' | 'Ward dashboard' | 'Budget & tenders';
-type Screen = 'home' | 'account' | 'location' | 'review' | 'progress' | View;
+type Screen = 'home' | 'account' | 'location' | 'review' | 'progress' | 'department' | View;
 const links = [
   { screen:'Resident tracker', label:'My reports', icon:MapPin, hash:'#my-reports' },
   { screen:'Budget & tenders', label:'Budget & tenders', icon:FileText, hash:'#budget' },
 ] as const;
 const hashes: Record<Screen, string> = {
-  home:'', progress:'#progress', account:'#account', location:'#report-location', review:'#report-review',
+  home:'', progress:'#progress', department:'#department', account:'#account', location:'#report-location', review:'#report-review',
   'Resident tracker':'#my-reports', 'Ward dashboard':'#ward-dashboard', 'Budget & tenders':'#budget',
 };
 function browserScreen(hasDraft = false, hasPin = false): Screen {
+  if (location.hash === '#department') return 'department';
   if (location.hash === '#progress') return 'progress';
   if (location.hash === '#account') return 'account';
   if (location.hash === '#public-records') return 'Budget & tenders';
@@ -160,8 +162,8 @@ export default function App() {
       setCompletionDraft(undefined);
       setInvite('');
       if (account?.email || account?.profile) void refreshCases();
-      if (token && (previous || account?.profile?.role === 'staff')) {
-        navigate(account?.profile?.role === 'staff' ? 'Ward dashboard' : 'home');
+      if (token && (previous || account?.profile?.role === 'staff' || account?.profile?.team)) {
+        navigate(account?.profile?.role === 'staff' ? 'Ward dashboard' : account?.profile?.team ? 'department' : 'home');
       }
     }
     setGoogleSignedIn(Boolean(token));
@@ -421,6 +423,7 @@ export default function App() {
       {showMenu && <nav id="app-menu" className="app-menu" aria-label="Main navigation">
         <button type="button" onClick={() => navigate('progress')}><Building2 size={17} /> Public progress</button>
         <button type="button" onClick={() => navigate('account')}><UserRound size={17} /> Account</button>
+        {profile?.team && <button type="button" onClick={() => navigate('department')}>Department inbox</button>}
         {profile?.role === 'staff' && <button type="button" onClick={() => navigate('Ward dashboard')}><Building2 size={17} /> Staff dashboard</button>}
         {links.map(({screen:next,label,icon:Icon}) => <button key={next} type="button" onClick={() => navigate(next)} aria-current={screen === next ? 'page' : undefined}><Icon size={17} /> {label}</button>)}
       </nav>}
@@ -455,7 +458,7 @@ export default function App() {
     </section> : <>
       {screen === 'account' && <div className="account-city" aria-hidden="true">{backgroundVideo}</div>}
       {navigation}
-      {screen === 'progress' ? <PublicProgress /> : screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
+      {screen === 'department' ? <DepartmentDesk /> : screen === 'progress' ? <PublicProgress /> : screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
         <button className="film-button account-film-button" type="button"
           aria-label={playing ? 'Pause background video' : 'Play background video'}
           onClick={() => setPlaying(!playing)}>
@@ -532,6 +535,7 @@ export default function App() {
           {view !== 'Budget & tenders' && <button className="outline-button" type="button" disabled={inStaff && (pending || staffLoading)} onClick={() => inStaff ? loadStaff() : refreshCases()}>Refresh</button>}
         </header>
       {inStaff && <div className="staff-bento">
+            <TeamAccess />
         <section className="surface"><h2>Ward queue</h2><label className="field">Show <select value={staffFilter} disabled={pending} onChange={(event) => { setStaffFilter(event.target.value); selectIssue(''); }}><option>All reports</option><option>Open</option><option>Resolved</option><option>Follow-up register</option></select></label>
         {staffError && <p role="alert">{staffError}</p>}</section>
         <details className="surface disclosure"><summary>Contractor rankings <ChevronDown size={17} /></summary><div className="disclosure-body"><Suspense fallback={<p>Loading rankings…</p>}><CityLedger staff /></Suspense></div></details>
@@ -615,6 +619,7 @@ export default function App() {
                 </div>
               </form>}
               <label className="field">Team <select value={issue.department} disabled={pending || issue.status === 'Resolved'} onChange={(event) => apply({type:'route',value:event.target.value})}>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
+              <WorkThread key={issue.id} staff issue={staffIssue} refresh={loadStaff} approve={photo => void apply({type:'resolve',value:photo})} />
               {contact && <div className="ward-contact">
                 <h4>Contact the responsible office</h4>
                 <p>{contact.label}</p>
@@ -626,7 +631,7 @@ export default function App() {
                 <a className="inline-link" href={contact.source} target="_blank" rel="noreferrer">Official contact directory <ArrowUpRight size={14} /></a>
               </div>}
               {issue.status !== 'Resolved' && <div className="action-row">
-                {['Submitted','Reopened'].includes(issue.status) && <button disabled={pending} className="dark-button" onClick={() => apply({type:'assign'})}>Assign case <ArrowRight size={16} /></button>}
+
                 {issue.status !== 'Awaiting details' && <button disabled={pending} className="outline-button" onClick={() => apply({type:'request'})}>Request details</button>}
                 {!issue.escalated && <button disabled={pending} className="outline-button" onClick={() => apply({type:'escalate'})}>Escalate</button>}
               </div>}
