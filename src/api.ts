@@ -10,6 +10,12 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const getProfile = () => json<{profile:Profile|null;email:string|null}>('/api/profile');
+export async function syncGoogleSession(token: string|null) {
+  const response = await fetch('/api/google-session',token ? {
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),
+  } : {method:'DELETE'});
+  if (!response.ok) throw new Error((await response.json()).error || 'Unable to update your sign-in.');
+}
 export const saveProfile = (name:string,invite:string) => json<Profile>('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,invite})});
 export const getStaffCases = (before?:string) => json<{cases:CivicCase[];next:string|null}>(`/api/staff/reports${before ? `?before=${encodeURIComponent(before)}` : ''}`);
 export const getCases = () => json<CivicCase[]>('/api/reports');

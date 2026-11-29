@@ -2,7 +2,8 @@ import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'rea
 import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, Check, ChevronDown, FileText, MapPin, Menu, UserRound, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
 import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
 import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './geo';
-import { changeCase, createCase, getCases, getProfile, getStaffCases, saveProfile, uploadPhoto } from './api';
+import { changeCase, createCase, getCases, getProfile, getStaffCases, saveProfile, syncGoogleSession, uploadPhoto } from './api';
+import { signInGoogle, signOutGoogle, watchGoogleSession } from './google-auth';
 import { suggestPhoto, suggestText } from './assist';
 import type { Profile } from './profiles';
 import ThemeToggle from './ThemeToggle';
@@ -35,7 +36,7 @@ const showDate = new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateSt
 export default function App() {
   const [cases, setCases] = useState<CivicCase[]>([]);
   const [selectedId, setSelectedId] = useState('');
-  const [screen, setScreen] = useState<Screen>(() => browserScreen());
+  const [requestedScreen, setScreen] = useState<Screen>(() => browserScreen());
   const [description, setDescription] = useState('');
   const [title, setTitle] = useState<string>();
   const [pin, setPin] = useState<Point>();
@@ -59,6 +60,10 @@ export default function App() {
   const menuArea = useRef<HTMLDivElement>(null);
   const [profile, setProfile] = useState<Profile|null>(null);
   const [accountEmail,setAccountEmail] = useState<string|null>(null);
+  const [authReady,setAuthReady] = useState(false);
+  const [googleSignedIn,setGoogleSignedIn] = useState(false);
+  const [loginBusy,setLoginBusy] = useState(false);
+  const sessionIdentity = useRef<string | undefined>(undefined);
   const [profileError,setProfileError] = useState('');
   const [profileBusy,setProfileBusy] = useState(false);
   const [name,setName] = useState('');
@@ -75,6 +80,7 @@ export default function App() {
   const newestPhoto = useRef<File | undefined>(undefined);
   const draftState = useRef({hasDraft:false,hasPin:false});
 
+  const screen = authReady && (accountEmail || profile) ? requestedScreen : 'account';
   const inStaff = screen === 'Ward dashboard';
   const filteredStaff = staffReports
     .filter((item) => staffFilter === 'All reports' || (staffFilter === 'Resolved' ? item.status === 'Resolved' : item.status !== 'Resolved'))
@@ -103,11 +109,34 @@ export default function App() {
     return () => controller.abort();
   }, [loadWards]);
 
-  useEffect(() => {
-    void refreshCases();
-    void getProfile().then(({profile,email}) => { setProfile(profile); setAccountEmail(email); setName(profile?.name ?? ''); })
-      .catch(() => setProfileError('Could not load your profile.'));
-  }, []);
+  useEffect(() => watchGoogleSession(async (token) => {
+    await syncGoogleSession(token);
+    const account = await getProfile().catch(() => null);
+    if (token && !account) throw new Error('Could not load your Google profile. Try signing in again.');
+    const identity = `${token ? 'google' : 'site'}:${account?.email ?? ''}`;
+    if (sessionIdentity.current !== identity) {
+      const previous = sessionIdentity.current;
+      sessionIdentity.current = identity;
+      setProfile(account?.profile ?? null);
+      setAccountEmail(account?.email ?? null);
+      setName(account?.profile?.name ?? '');
+      setCases([]);
+      setStaffReports([]);
+      setCompletionDraft(undefined);
+      setInvite('');
+      if (account?.email || account?.profile) void refreshCases();
+      if (token && (previous || account?.profile?.role === 'staff')) {
+        navigate(account?.profile?.role === 'staff' ? 'Ward dashboard' : 'home');
+      }
+    }
+    setGoogleSignedIn(Boolean(token));
+    setAuthReady(true);
+    setLoginBusy(false);
+  },(error) => {
+    setProfileError(error instanceof Error ? error.message : 'Could not connect to Google sign-in.');
+    setAuthReady(true);
+    setLoginBusy(false);
+  }), []);
   useEffect(() => {
     setStaffError('');
     if (inStaff && profile?.role === 'staff') void loadStaff();
@@ -151,22 +180,33 @@ export default function App() {
   }, [notice]);
 
   async function refreshCases() {
+    const identity = sessionIdentity.current;
     setLoadingCases(true);
     setCaseError('');
-    try { setCases(await getCases()); }
-    catch (error) { setCaseError((error as Error).message); }
-    finally { setLoadingCases(false); }
+    try {
+      const reports = await getCases();
+      if (sessionIdentity.current === identity) setCases(reports);
+    } catch (error) {
+      if (sessionIdentity.current === identity) setCaseError((error as Error).message);
+    } finally {
+      if (sessionIdentity.current === identity) setLoadingCases(false);
+    }
   }
 
   async function loadStaff(before?: string) {
+    const identity = sessionIdentity.current;
     setStaffLoading(true);
     setStaffError('');
     try {
       const page = await getStaffCases(before);
+      if (sessionIdentity.current !== identity) return;
       setStaffReports((current) => before ? [...current,...page.cases.filter((item) => !current.some(({id}) => id === item.id))] : page.cases);
       setStaffCursor(page.next);
-    } catch (error) { setStaffError((error as Error).message); }
-    finally { setStaffLoading(false); }
+    } catch (error) {
+      if (sessionIdentity.current === identity) setStaffError((error as Error).message);
+    } finally {
+      if (sessionIdentity.current === identity) setStaffLoading(false);
+    }
   }
 
   async function updateProfile(event: FormEvent<HTMLFormElement>) {
@@ -180,6 +220,20 @@ export default function App() {
       navigate(updated.role === 'staff' ? 'Ward dashboard' : 'home');
     } catch (error) { setProfileError((error as Error).message); }
     finally { setProfileBusy(false); }
+  }
+
+  async function changeGoogleLogin() {
+    setProfileError('');
+    setLoginBusy(true);
+    try {
+      if (googleSignedIn) await signOutGoogle();
+      else await signInGoogle();
+    } catch (error) {
+      const code = (error as {code?:string}).code;
+      setProfileError(code === 'auth/popup-blocked' ? 'Allow pop-ups for this site and try again.' :
+        code === 'auth/popup-closed-by-user' ? 'The Google sign-in window was closed.' : 'Google sign-in is unavailable. Try again in your browser.');
+      setLoginBusy(false);
+    }
   }
 
   function navigate(next: Screen) {
@@ -322,14 +376,17 @@ export default function App() {
     </section> : <>
       {navigation}
       {screen === 'account' ? <section className="flow-shell" aria-labelledby="account-title">
-        <header className="flow-header"><h1 id="account-title" tabIndex={-1} ref={heading}>CIVICORE account</h1><p>{accountEmail ?? 'Sign in to set up your profile.'}</p></header>
+        <header className="flow-header"><h1 id="account-title" tabIndex={-1} ref={heading}>{accountEmail ? 'CIVICORE account' : 'Sign in to CIVICORE'}</h1><p>{accountEmail ?? (authReady ? 'Use your Google account to sign in or create a profile.' : 'Checking your sign-in…')}</p></header>
+        {authReady && <div className="flow-actions account-login"><button type="button" className={googleSignedIn ? 'outline-button' : 'dark-button'} disabled={loginBusy} onClick={changeGoogleLogin}>
+          {loginBusy ? 'Connecting…' : googleSignedIn ? 'Sign out of Google' : 'Continue with Google'}
+        </button></div>}
         {accountEmail || profile ? <form className="surface flow-card" onSubmit={updateProfile}>
           <label className="field">Name <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} autoComplete="name" /></label>
           {profile?.role !== 'staff' && <details className="disclosure optional-fields"><summary>Staff access <ChevronDown size={17} /></summary>
             <div className="disclosure-body"><label className="field">Staff invite code <input type="password" value={invite} maxLength={160} onChange={(event) => setInvite(event.target.value)} autoComplete="off" /></label></div>
           </details>}
           <div className="flow-actions"><button type="submit" className="dark-button" disabled={profileBusy}>{profile ? 'Save profile' : 'Create profile'}</button></div>
-        </form> : <a className="dark-button" href="/signin-with-chatgpt?return_to=%2F%23account" target="_top">Continue with ChatGPT</a>}
+        </form> : null}
         {profileError && <p className="form-error" role="alert">{profileError}</p>}
       </section> : inStaff && profile?.role !== 'staff' ? <section className="flow-shell"><header className="flow-header"><h1 ref={heading} tabIndex={-1}>Staff access</h1><p>Enter a staff invite code in your account to open the dashboard.</p></header><button className="dark-button" onClick={() => navigate('account')}>Open account</button></section> : inReport ? <section className="flow-shell" aria-labelledby="flow-title">
         <button className="text-back" type="button" disabled={pending} onClick={() => navigate(screen === 'location' ? 'home' : 'location')}><ArrowLeft size={17} /> {screen === 'location' ? 'Edit complaint' : 'Back to location'}</button>

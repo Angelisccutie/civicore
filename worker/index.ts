@@ -2,6 +2,7 @@ import { categories, department, departments, type Action, type CivicCase, type 
 import { findWard, type Point, type Wards } from '../src/geo';
 import type { Tender } from '../src/tenders';
 import type { Profile } from '../src/profiles';
+import { googleSessionCookie, readGoogleSession, verifyGoogleToken } from './google-auth';
 
 type Statement = {bind: (...values: (string|number)[]) => Statement; first: <T>() => Promise<T|null>; all: <T>() => Promise<{results:T[]}>; run: () => Promise<{meta:{changes:number}}>};
 type Bucket = {put: (key:string, body:ArrayBuffer, options:object) => Promise<unknown>; get: (key:string) => Promise<null|{body:ReadableStream}>; head: (key:string) => Promise<unknown|null>};
@@ -94,10 +95,34 @@ async function sameCode(left: string, right: string) {
 }
 
 async function api(request: Request, env: Env, path: string) {
-  const owner = request.headers.get('oai-authenticated-user-id') ?? (env.LOCAL_DEV === '1' ? 'local-preview' : '');
-  if (!owner) return bad('Sign in to use CIVICORE.',401);
   if (request.method !== 'GET' && request.headers.get('Origin') !== new URL(request.url).origin) return bad('Invalid request origin.',403);
-  const email = request.headers.get('oai-authenticated-user-email');
+  const nativeOwner = request.headers.get('oai-authenticated-user-id');
+  const nativeEmail = request.headers.get('oai-authenticated-user-email');
+  if (path === '/api/google-session') {
+    if (request.method === 'DELETE') return new Response(null,{status:204,headers:{'Set-Cookie':googleSessionCookie('',0),'Cache-Control':'no-store'}});
+    if (request.method !== 'POST') return bad('Method not allowed.',405);
+    const {token} = await parse(request);
+    const google = typeof token === 'string' ? await verifyGoogleToken(token) : null;
+    if (!google) return bad('Google sign-in could not be verified. Try signing in again.',401);
+    const googleOwner = `google:${google.subject}`;
+    if (nativeOwner && nativeEmail?.toLowerCase() === google.email.toLowerCase()) {
+      await env.DB.prepare('INSERT OR IGNORE INTO google_accounts (subject,owner) VALUES (?,?)').bind(google.subject,nativeOwner).run();
+    } else {
+      await env.DB.prepare('INSERT OR IGNORE INTO google_accounts (subject,owner) VALUES (?,?)').bind(google.subject,googleOwner).run();
+    }
+    const account = await env.DB.prepare('SELECT owner FROM google_accounts WHERE subject=?').bind(google.subject).first<{owner:string}>();
+    if (!account) return bad('This Google account could not be linked.',409);
+    await env.DB.prepare('INSERT INTO profiles (id,name,email) VALUES (?,?,?) ON CONFLICT (id) DO UPDATE SET email=excluded.email')
+      .bind(account.owner,google.name || google.email.split('@')[0],google.email).run();
+    return new Response(null,{status:204,headers:{'Set-Cookie':googleSessionCookie(token as string,google.seconds),'Cache-Control':'no-store'}});
+  }
+  const token = readGoogleSession(request);
+  const google = token ? await verifyGoogleToken(token) : null;
+  if (token && !google) return bad('Your Google session expired. Sign in again.',401);
+  const account = google ? await env.DB.prepare('SELECT owner FROM google_accounts WHERE subject=?').bind(google.subject).first<{owner:string}>() : null;
+  const owner = google ? account?.owner : nativeOwner ?? (env.LOCAL_DEV === '1' ? 'local-preview' : '');
+  if (!owner) return bad('Sign in to use CIVICORE.',401);
+  const email = google?.email ?? nativeEmail;
   const profile = await env.DB.prepare('SELECT name,email,role FROM profiles WHERE id=?').bind(owner).first<Profile>();
   const staff = profile?.role === 'staff';
   if (path === '/api/profile' && request.method === 'GET') return response({profile,email});
