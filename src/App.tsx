@@ -207,7 +207,7 @@ export default function App() {
   useEffect(() => {
     if (playing) void video.current?.play().catch(() => setPlaying(false));
     else video.current?.pause();
-  }, [playing, isHome]);
+  }, [playing, screen]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''),4500);
@@ -421,9 +421,11 @@ export default function App() {
     </div>
   </header>;
 
-  return <main className={isHome ? 'app-home' : 'app-inner'}>
+  const backgroundVideo = <video ref={video} src={asset('civicore-hero-illustration.mp4')} poster={asset('civicore-hero-illustration.webp')} muted playsInline autoPlay={playing} loop />;
+
+  return <main className={isHome ? 'app-home' : screen === 'account' ? 'app-inner app-account' : 'app-inner'}>
     {isHome ? <section className="hero" aria-label="CIVICORE Bengaluru">
-      <div className="hero-media" aria-hidden="true"><video ref={video} src={asset('civicore-hero-illustration.mp4')} poster={asset('civicore-hero-illustration.webp')} muted playsInline autoPlay={playing} loop /></div>
+      <div className="hero-media" aria-hidden="true">{backgroundVideo}</div>
       <div className="hero-wash" aria-hidden="true" />
       <div className="hero-frame">
         {navigation}
@@ -445,9 +447,14 @@ export default function App() {
         </div>
       </div>
     </section> : <>
+      {screen === 'account' && <div className="account-city" aria-hidden="true">{backgroundVideo}</div>}
       {navigation}
       {screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
-        <div className="account-city" aria-hidden="true" />
+        <button className="film-button account-film-button" type="button"
+          aria-label={playing ? 'Pause background video' : 'Play background video'}
+          onClick={() => setPlaying(!playing)}>
+          {playing ? <Pause size={15} /> : <Play size={15} />}
+        </button>
         <div className="account-panel surface">
         <header className="flow-header"><h1 id="account-title" tabIndex={-1} ref={heading}>{accountEmail ? 'CIVICORE account' : 'Sign in to CIVICORE'}</h1><p>{accountEmail ?? (authReady ? 'Use your Google account to sign in or create a profile.' : 'Checking your sign-in…')}</p></header>
         {authReady && <div className="flow-actions account-login"><button type="button" className={accountEmail || profile ? 'outline-button' : 'dark-button'} disabled={loginBusy} onClick={changeGoogleLogin}>
