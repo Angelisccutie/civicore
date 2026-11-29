@@ -82,15 +82,16 @@ export function WorkThread({issue,staff,refresh,approve}:{
 }
 
 export function DepartmentDesk() {
-  const [data,setData] = useState<{department:string;cases:TeamCase[]}>();
+  const [data,setData] = useState<{department:string;allDepartments:boolean;cases:TeamCase[]}>();
   const [error,setError] = useState('');
+  const [team,setTeam] = useState(departments[0]);
   const [ward,setWard] = useState('');
   const [selected,setSelected] = useState('');
   async function refresh() {
-    try { setData(await request('/api/department-inbox')); setError(''); }
+    try { setData(await request(`/api/department-inbox?${new URLSearchParams({department:team})}`)); setError(''); }
     catch (cause) { setData(undefined); setError((cause as Error).message); }
   }
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { void refresh(); }, [team]);
   const cases = data?.cases ?? [];
   const visible = cases.filter(issue => !ward || wardLabel(issue.ward) === ward);
   const active = visible.find(issue => issue.id === selected);
@@ -99,6 +100,7 @@ export function DepartmentDesk() {
     <button className="outline-button" onClick={() => void refresh()}>Refresh inbox</button>
     {error && <p role="alert">{error}</p>}
     {data && <>
+      {data.allDepartments && <label className="field">Department <select value={team} onChange={event => {setTeam(event.target.value); setWard(''); setSelected('');}}>{departments.map(item => <option key={item}>{item}</option>)}</select></label>}
       <label className="field">Ward <select value={ward} onChange={event => setWard(event.target.value)}>
         <option value="">All Bengaluru wards</option>
         {[...new Set(cases.map(issue => wardLabel(issue.ward)))].sort().map(label => <option key={label}>{label}</option>)}

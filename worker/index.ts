@@ -208,10 +208,13 @@ async function api(request: Request, env: Env, path: string) {
   }
   if (path === '/api/department-inbox' && request.method === 'GET') {
     if (!membership) return bad('Department access required.',403);
+    const requested = new URL(request.url).searchParams.get('department') ?? departments[0];
+    const team = membership.department === '*' ? requested : membership.department;
+    if (!departments.includes(team)) return bad('Choose a valid department.');
     const {results} = await env.DB.prepare(
       "SELECT * FROM reports WHERE json_extract(document,'$.department')=? AND json_extract(document,'$.departmentWork') IS NOT NULL ORDER BY created_at DESC"
-    ).bind(membership.department).all<Row>();
-    return response({department:membership.department,cases:results.map(row => {
+    ).bind(team).all<Row>();
+    return response({department:team,allDepartments:membership.department === '*',cases:results.map(row => {
       const issue = fromRow(row);
       return {...residentCase(issue),departmentWork:issue.departmentWork};
     })});
@@ -224,7 +227,7 @@ async function api(request: Request, env: Env, path: string) {
     if (!row) return bad('Case not found.',404);
     const issue = fromRow(row);
     const staffChannel = staff && body.channel === 'staff';
-    if (!staffChannel && membership?.department !== issue.department) return bad('Case not found.',404);
+    if (!staffChannel && membership?.department !== '*' && membership?.department !== issue.department) return bad('Case not found.',404);
     if (body.version !== row.version) return bad('The case changed. Refresh and try again.',409);
     if (issue.status === 'Resolved') return bad('This case is closed.',409);
     if (!bounded(body.note,500)) return bad('Enter a note of up to 500 characters.');
@@ -332,7 +335,7 @@ async function api(request: Request, env: Env, path: string) {
     if (!photoId.test(key)) return bad('Photo not found.',404);
     let image = await getPhoto(`${owner}/${key}`,env);
     if (!image && (staff || membership)) {
-      const report = await env.DB.prepare("SELECT owner FROM reports WHERE (json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? OR json_extract(document,'$.departmentWork.photo')=?) AND (?=1 OR (json_extract(document,'$.department')=? AND json_extract(document,'$.departmentWork') IS NOT NULL)) LIMIT 1").bind(path,path,path,staff ? 1 : 0,membership?.department ?? '').first<{owner:string}>();
+      const report = await env.DB.prepare("SELECT owner FROM reports WHERE (json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? OR json_extract(document,'$.departmentWork.photo')=?) AND (?=1 OR ((?='*' OR json_extract(document,'$.department')=?) AND json_extract(document,'$.departmentWork') IS NOT NULL)) LIMIT 1").bind(path,path,path,staff ? 1 : 0,membership?.department ?? '',membership?.department ?? '').first<{owner:string}>();
       if (report) image = await getPhoto(`${report.owner}/${key}`,env);
     }
     return image ? new Response(image,{headers:{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff'}}) : bad('Photo not found.',404);
