@@ -193,7 +193,7 @@ async function api(request: Request, env: Env, path: string) {
   const profile = await env.DB.prepare('SELECT name,email,role,contributor_visibility AS contributorVisibility FROM profiles WHERE id=?').bind(owner).first<Profile>();
   const staff = profile?.role === 'staff';
   const demoBadges = Boolean(google && env.DEMO_BADGE_EMAILS?.split(',').includes(google.email.toLowerCase()));
-  const membership = google ? await env.DB.prepare('SELECT department FROM department_members WHERE email=?')
+  const membership = google && !staff ? await env.DB.prepare('SELECT department FROM department_members WHERE email=?')
     .bind(google.email.toLowerCase()).first<{department:string}>() : null;
 
   if (path === '/api/department-members' && request.method === 'POST') {
@@ -202,6 +202,9 @@ async function api(request: Request, env: Env, path: string) {
     if (typeof body.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email) || body.email.length > 254 ||
         typeof body.department !== 'string' || (body.department !== '' && !departments.includes(body.department))) return bad('Enter a Google email and select a department.');
     const member = body.email.toLowerCase();
+    if (body.department && await env.DB.prepare("SELECT 1 FROM profiles WHERE lower(email)=? AND role='staff'").bind(member).first()) {
+      return bad('Staff accounts cannot join a department. Use a separate Google account.',409);
+    }
     if (body.department) await env.DB.prepare('INSERT INTO department_members VALUES (?,?) ON CONFLICT(email) DO UPDATE SET department=excluded.department').bind(member,body.department).run();
     else await env.DB.prepare('DELETE FROM department_members WHERE email=?').bind(member).run();
     return response({ok:true});
@@ -211,9 +214,10 @@ async function api(request: Request, env: Env, path: string) {
     const requested = new URL(request.url).searchParams.get('department') ?? departments[0];
     const team = membership.department === '*' ? requested : membership.department;
     if (!departments.includes(team)) return bad('Choose a valid department.');
+    const category = categories.find(value => department[value] === team)!;
     const {results} = await env.DB.prepare(
-      "SELECT * FROM reports WHERE json_extract(document,'$.department')=? AND json_extract(document,'$.departmentWork') IS NOT NULL ORDER BY created_at DESC"
-    ).bind(team).all<Row>();
+      "SELECT * FROM reports WHERE json_extract(document,'$.department')=? AND json_extract(document,'$.category')=? AND json_extract(document,'$.departmentWork') IS NOT NULL ORDER BY created_at DESC"
+    ).bind(team,category).all<Row>();
     return response({department:team,allDepartments:membership.department === '*',cases:results.map(row => {
       const issue = fromRow(row);
       return {...residentCase(issue),departmentWork:issue.departmentWork};
@@ -227,11 +231,12 @@ async function api(request: Request, env: Env, path: string) {
     if (!row) return bad('Case not found.',404);
     const issue = fromRow(row);
     const staffChannel = staff && body.channel === 'staff';
-    if (!staffChannel && membership?.department !== '*' && membership?.department !== issue.department) return bad('Case not found.',404);
+    if (!staffChannel && (!membership || department[issue.category] !== issue.department || (membership.department !== '*' && membership.department !== issue.department))) return bad('Case not found.',404);
     if (body.version !== row.version) return bad('The case changed. Refresh and try again.',409);
     if (issue.status === 'Resolved') return bad('This case is closed.',409);
     if (!bounded(body.note,500)) return bad('Enter a note of up to 500 characters.');
     const work = issue.departmentWork;
+    if (body.action === 'assign' && department[issue.category] !== issue.department) return bad('The category does not match this department. Choose the matching team before assigning.',409);
     if (body.action === 'assign' && staffChannel && !work && ['Submitted','Reopened','Assigned'].includes(issue.status)) {
       issue.status = 'Assigned';
       issue.departmentWork = {stage:'New',messages:[]};
@@ -263,6 +268,7 @@ async function api(request: Request, env: Env, path: string) {
     if (!bounded(body.name,100)) return bad('Enter your name.');
     let role = profile?.role ?? 'resident';
     if (body.invite) {
+      if (membership) return bad('Department accounts cannot activate staff access. Use a separate Google account.',409);
       if (!bounded(body.invite,160)) return bad('This staff invite could not be verified.',403);
       const invite = body.invite.trim();
       const demoOwnerEmail = env.DEMO_STAFF_OWNER_EMAIL?.toLowerCase();
@@ -335,7 +341,13 @@ async function api(request: Request, env: Env, path: string) {
     if (!photoId.test(key)) return bad('Photo not found.',404);
     let image = await getPhoto(`${owner}/${key}`,env);
     if (!image && (staff || membership)) {
-      const report = await env.DB.prepare("SELECT owner FROM reports WHERE (json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? OR json_extract(document,'$.departmentWork.photo')=?) AND (?=1 OR ((?='*' OR json_extract(document,'$.department')=?) AND json_extract(document,'$.departmentWork') IS NOT NULL)) LIMIT 1").bind(path,path,path,staff ? 1 : 0,membership?.department ?? '',membership?.department ?? '').first<{owner:string}>();
+      const {results} = await env.DB.prepare("SELECT * FROM reports WHERE json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? OR json_extract(document,'$.departmentWork.photo')=?").bind(path,path,path).all<Row>();
+      const report = results.find(row => {
+        if (staff) return true;
+        const issue = fromRow(row);
+        return issue.departmentWork && department[issue.category] === issue.department &&
+          (membership?.department === '*' || membership?.department === issue.department);
+      });
       if (report) image = await getPhoto(`${report.owner}/${key}`,env);
     }
     return image ? new Response(image,{headers:{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff'}}) : bad('Photo not found.',404);

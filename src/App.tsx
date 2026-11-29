@@ -264,7 +264,7 @@ export default function App() {
       if (signedOutHere.current || sessionIdentity.current !== identity) return;
       setProfile(updated);
       setInvite('');
-      navigate(updated.role === 'staff' ? 'Ward dashboard' : 'home');
+      navigate(updated.role === 'staff' ? 'Ward dashboard' : updated.team ? 'department' : 'home');
     } catch (error) { setProfileError((error as Error).message); }
     finally { setProfileBusy(false); }
   }
@@ -458,7 +458,7 @@ export default function App() {
     </section> : <>
       {screen === 'account' && <div className="account-city" aria-hidden="true">{backgroundVideo}</div>}
       {navigation}
-      {screen === 'department' ? <DepartmentDesk /> : screen === 'progress' ? <PublicProgress /> : screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
+      {screen === 'department' ? (profile?.team ? <DepartmentDesk /> : <section className="flow-shell"><header className="flow-header"><h1>Department access required</h1><p>Sign in with a Google account approved for a department.</p></header><button className="outline-button" onClick={() => navigate('account')}>Open account</button></section>) : screen === 'progress' ? <PublicProgress /> : screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
         <button className="film-button account-film-button" type="button"
           aria-label={playing ? 'Pause background video' : 'Play background video'}
           onClick={() => setPlaying(!playing)}>
@@ -482,11 +482,12 @@ export default function App() {
             </select>
           </label>
           <p className="leaderboard-choice-hint">Your name stays private until you save “Show my profile name.” You can change this anytime.</p>
-          {profile?.role !== 'staff' && <details className="disclosure optional-fields"><summary>Staff access <ChevronDown size={17} /></summary>
+          {profile?.role !== 'staff' && !profile?.team && <details className="disclosure optional-fields"><summary>Staff access <ChevronDown size={17} /></summary>
             <div className="disclosure-body"><label className="field">Staff invite code <input type="password" value={invite} maxLength={160} onChange={(event) => setInvite(event.target.value)} autoComplete="off" /></label></div>
           </details>}
           <div className="flow-actions"><button type="submit" className="dark-button" disabled={profileBusy}>{profile ? 'Save profile' : 'Create profile'}</button></div>
         </form> : null}
+        {profile?.team && <button type="button" className="dark-button section-action" onClick={() => navigate('department')}>Open department inbox</button>}
         {(accountEmail || profile) && <CivicBadges count={cases.length} demo={profile?.demoBadges} />}
         {profileError && <p className="form-error" role="alert">{profileError}</p>}
         </div>
