@@ -4,9 +4,9 @@ import type { Tender } from '../src/tenders';
 import type { Profile } from '../src/profiles';
 import { googleSessionCookie, readGoogleSession, verifyGoogleToken } from './google-auth';
 
-type Statement = {bind: (...values: (string|number)[]) => Statement; first: <T>() => Promise<T|null>; all: <T>() => Promise<{results:T[]}>; run: () => Promise<{meta:{changes:number}}>};
+type Statement = {bind: (...values: (string|number|ArrayBuffer)[]) => Statement; first: <T>() => Promise<T|null>; all: <T>() => Promise<{results:T[]}>; run: () => Promise<{meta:{changes:number}}>};
 type Bucket = {put: (key:string, body:ArrayBuffer, options:object) => Promise<unknown>; get: (key:string) => Promise<null|{body:ReadableStream}>; head: (key:string) => Promise<unknown|null>};
-type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string; STAFF_INVITE_CODE?: string; DEMO_STAFF_OWNER_EMAIL?: string };
+type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET?: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string; PUBLIC_ORIGIN?: string; STAFF_INVITE_CODE?: string; DEMO_STAFF_OWNER_EMAIL?: string };
 type Row = { owner:string; id:string; created_at:string; version:number; document:string };
 let wards: Promise<Wards> | undefined;
 const maxPhoto = 950000;
@@ -19,8 +19,23 @@ const bounded = (value: unknown, max: number): value is string => typeof value =
 type StoredCase = Omit<StaffCase,'duplicateCount'>;
 const fromRow = (row: Row): StoredCase => ({...JSON.parse(row.document),id:row.id,createdAt:row.created_at,version:row.version});
 function residentCase({priorityOverride,reviewOutcome,followUp,...issue}: StoredCase): CivicCase { return issue; }
-const hasPhoto = (url: unknown, owner: string, env: Env) => typeof url === 'string' && photoPath.test(url) &&
-  env.BUCKET.head(`${owner}/${url.slice('/api/photos/'.length)}`);
+async function hasPhoto(url: unknown, owner: string, env: Env) {
+  if (typeof url !== 'string' || !photoPath.test(url)) return false;
+  const key = `${owner}/${url.slice('/api/photos/'.length)}`;
+  if (env.BUCKET) return Boolean(await env.BUCKET.head(key));
+  return Boolean(await env.DB.prepare('SELECT 1 FROM report_photos WHERE storage_key=?').bind(key).first());
+}
+
+async function putPhoto(key: string, body: ArrayBuffer, env: Env) {
+  if (env.BUCKET) await env.BUCKET.put(key,body,{httpMetadata:{contentType:'image/jpeg'}});
+  else await env.DB.prepare('INSERT OR REPLACE INTO report_photos (storage_key, jpeg) VALUES (?,?)').bind(key,body).run();
+}
+
+async function getPhoto(key: string, env: Env) {
+  if (env.BUCKET) return (await env.BUCKET.get(key))?.body;
+  const stored = await env.DB.prepare('SELECT jpeg FROM report_photos WHERE storage_key=?').bind(key).first<{jpeg:number[] | ArrayBuffer}>();
+  if (stored) return stored.jpeg instanceof ArrayBuffer ? stored.jpeg : Uint8Array.from(stored.jpeg);
+}
 
 function validPoint(point: unknown): point is Point {
   if (!point || typeof point !== 'object' || !('lat' in point) || !('lng' in point)) return false;
@@ -111,9 +126,10 @@ async function sameCode(left: string, right: string) {
 }
 
 async function api(request: Request, env: Env, path: string) {
-  if (request.method !== 'GET' && request.headers.get('Origin') !== new URL(request.url).origin) return bad('Invalid request origin.',403);
-  const nativeOwner = request.headers.get('oai-authenticated-user-id');
-  const nativeEmail = request.headers.get('oai-authenticated-user-email');
+  const origin = env.PUBLIC_ORIGIN || new URL(request.url).origin;
+  if (request.method !== 'GET' && request.headers.get('Origin') !== origin) return bad('Invalid request origin.',403);
+  const nativeOwner = env.PUBLIC_ORIGIN ? null : request.headers.get('oai-authenticated-user-id');
+  const nativeEmail = env.PUBLIC_ORIGIN ? null : request.headers.get('oai-authenticated-user-email');
   if (path === '/api/google-session') {
     if (request.method === 'DELETE') return new Response(null,{status:204,headers:{'Set-Cookie':googleSessionCookie('',0),'Cache-Control':'no-store'}});
     if (request.method !== 'POST') return bad('Method not allowed.',405);
@@ -136,7 +152,7 @@ async function api(request: Request, env: Env, path: string) {
   const google = token ? await verifyGoogleToken(token) : null;
   if (token && !google) return bad('Your Google session expired. Sign in again.',401);
   const account = google ? await env.DB.prepare('SELECT owner FROM google_accounts WHERE subject=?').bind(google.subject).first<{owner:string}>() : null;
-  const owner = google ? account?.owner : nativeOwner ?? (env.LOCAL_DEV === '1' ? 'local-preview' : '');
+  const owner = google ? account?.owner : nativeOwner ?? (env.LOCAL_DEV === '1' && !env.PUBLIC_ORIGIN ? 'local-preview' : '');
   if (!owner) return bad('Sign in to use CIVICORE.',401);
   const email = google?.email ?? nativeEmail;
   const profile = await env.DB.prepare('SELECT name,email,role FROM profiles WHERE id=?').bind(owner).first<Profile>();
@@ -152,7 +168,9 @@ async function api(request: Request, env: Env, path: string) {
       const demoOwnerEmail = env.DEMO_STAFF_OWNER_EMAIL?.toLowerCase();
       const demoOwner = Boolean(demoOwnerEmail && nativeOwner === owner &&
         nativeEmail?.toLowerCase() === demoOwnerEmail && email?.toLowerCase() === demoOwnerEmail);
-      const validInvite = invite === '1234' ? demoOwner :
+      const localDemo = env.LOCAL_DEV === '1' && !env.PUBLIC_ORIGIN &&
+        ['localhost','127.0.0.1','[::1]'].includes(new URL(request.url).hostname);
+      const validInvite = invite === '1234' ? demoOwner || localDemo :
         Boolean(env.STAFF_INVITE_CODE && env.STAFF_INVITE_CODE.length >= 24 && await sameCode(invite,env.STAFF_INVITE_CODE));
       if (!validInvite) return bad('This staff invite could not be verified.',403);
       role = 'staff';
@@ -205,18 +223,18 @@ async function api(request: Request, env: Env, path: string) {
     const bytes = new Uint8Array(body);
     if (bytes.length > maxPhoto || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return bad('Invalid JPEG photo.');
     const id = crypto.randomUUID();
-    await env.BUCKET.put(`${owner}/${id}`,body,{httpMetadata:{contentType:'image/jpeg'}});
+    await putPhoto(`${owner}/${id}`,body,env);
     return response({url:`/api/photos/${id}`},201);
   }
   if (path.startsWith('/api/photos/') && request.method === 'GET') {
     const key = path.slice('/api/photos/'.length);
     if (!photoId.test(key)) return bad('Photo not found.',404);
-    let image = await env.BUCKET.get(`${owner}/${key}`);
+    let image = await getPhoto(`${owner}/${key}`,env);
     if (!image && staff) {
       const report = await env.DB.prepare("SELECT owner FROM reports WHERE json_extract(document,'$.photo')=? OR json_extract(document,'$.repairPhoto')=? LIMIT 1").bind(path,path).first<{owner:string}>();
-      if (report) image = await env.BUCKET.get(`${report.owner}/${key}`);
+      if (report) image = await getPhoto(`${report.owner}/${key}`,env);
     }
-    return image ? new Response(image.body,{headers:{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff'}}) : bad('Photo not found.',404);
+    return image ? new Response(image,{headers:{'Content-Type':'image/jpeg','Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff'}}) : bad('Photo not found.',404);
   }
   if (path === '/api/reports' && request.method === 'GET') {
     const {results} = await env.DB.prepare('SELECT id, created_at, version, document FROM reports WHERE owner = ? ORDER BY created_at DESC LIMIT 250').bind(owner).all<Row>();
@@ -256,9 +274,9 @@ async function api(request: Request, env: Env, path: string) {
     if (!message) return bad('That action is unavailable for this case.',409);
     if (body.type === 'resolve' && row.owner !== owner && typeof body.value === 'string') {
       const key = body.value.slice('/api/photos/'.length);
-      const photo = await env.BUCKET.get(`${owner}/${key}`);
+      const photo = await getPhoto(`${owner}/${key}`,env);
       if (!photo) return bad('Upload a completion photo first.');
-      await env.BUCKET.put(`${row.owner}/${key}`,await new Response(photo.body).arrayBuffer(),{httpMetadata:{contentType:'image/jpeg'}});
+      await putPhoto(`${row.owner}/${key}`,await new Response(photo).arrayBuffer(),env);
     }
     const internal = ['priority','review','clear-follow-up'].includes(String(body.type));
     if (!internal) issue.timeline.push({date:now(),message});

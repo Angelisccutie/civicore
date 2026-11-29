@@ -1,3 +1,4 @@
+import { wardContact } from './ward-contacts';
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, Check, ChevronDown, FileText, MapPin, Menu, UserRound, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
 import { caseId, categories, department, departments, priorityLevels, reviewOutcomes, suggestedPriority, type Action, type Category, type CivicCase, type PriorityLevel, type ReviewOutcome, type StaffCase } from './cases';
@@ -89,11 +90,13 @@ export default function App() {
 
   const screen = authReady && (accountEmail || profile) ? requestedScreen : 'account';
   const inStaff = screen === 'Ward dashboard';
+  const signedOutHere = useRef(sessionStorage.getItem('civicore-signed-out') === '1');
   const visibleStaffReports = staffLoadedFilter === staffFilter ? staffReports : [];
   const staffIssue = inStaff ? visibleStaffReports.find(({id}) => id === staffSelectedId) : undefined;
   const issue = inStaff ? staffIssue : cases.find(({id}) => id === selectedId) ?? cases[0];
   const suggested = staffIssue && suggestedPriority(staffIssue);
   const staffPriority = staffIssue?.priorityOverride ?? suggested?.level;
+  const contact = staffIssue && staffPriority ? wardContact(staffIssue,staffPriority) : undefined;
   const suggestion = suggestText(description);
   const category = categoryOverride ?? suggestion.category;
   const hazard = hazardOverride ?? false;
@@ -118,7 +121,25 @@ export default function App() {
 
   useEffect(() => watchGoogleSession(async (token) => {
     await syncGoogleSession(token);
-    const account = await getProfile().catch(() => null);
+    if (!token && sessionIdentity.current?.startsWith('google:')) {
+      signedOutHere.current = true;
+      sessionStorage.setItem('civicore-signed-out','1');
+      sessionIdentity.current = undefined;
+      setProfile(null);
+      setAccountEmail(null);
+      setGoogleSignedIn(false);
+      setCases([]);
+      setStaffReports([]);
+      setStaffSelectedId('');
+      setCompletionDraft(undefined);
+      navigate('account');
+    }
+    const account = !token && signedOutHere.current ? null : await getProfile().catch(() => null);
+    if (signedOutHere.current) {
+      setAuthReady(true);
+      setLoginBusy(false);
+      return;
+    }
     if (token && !account) throw new Error('Could not load your Google profile. Try signing in again.');
     const identity = `${token ? 'google' : 'site'}:${account?.email ?? ''}`;
     if (sessionIdentity.current !== identity) {
@@ -229,10 +250,12 @@ export default function App() {
 
   async function updateProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const identity = sessionIdentity.current;
     setProfileBusy(true);
     setProfileError('');
     try {
       const updated = await saveProfile(name,invite);
+      if (signedOutHere.current || sessionIdentity.current !== identity) return;
       setProfile(updated);
       setInvite('');
       navigate(updated.role === 'staff' ? 'Ward dashboard' : 'home');
@@ -244,12 +267,33 @@ export default function App() {
     setProfileError('');
     setLoginBusy(true);
     try {
-      if (googleSignedIn) await signOutGoogle();
-      else await signInGoogle();
+      if (googleSignedIn || profile || accountEmail) {
+        signedOutHere.current = true;
+        sessionStorage.setItem('civicore-signed-out','1');
+        sessionIdentity.current = undefined;
+        setProfile(null);
+        setAccountEmail(null);
+        setGoogleSignedIn(false);
+        setCases([]);
+        setStaffReports([]);
+        setStaffSelectedId('');
+        setCompletionDraft(undefined);
+        setName('');
+        setInvite('');
+        navigate('account');
+        if (googleSignedIn) await signOutGoogle();
+        else location.assign('/signout-with-chatgpt?return_to=%2F%23account');
+      } else {
+        signedOutHere.current = false;
+        sessionStorage.removeItem('civicore-signed-out');
+        await signInGoogle();
+      }
     } catch (error) {
       const code = (error as {code?:string}).code;
       setProfileError(code === 'auth/popup-blocked' ? 'Allow pop-ups for this site and try again.' :
-        code === 'auth/popup-closed-by-user' ? 'The Google sign-in window was closed.' : 'Google sign-in is unavailable. Try again in your browser.');
+        code === 'auth/popup-closed-by-user' ? 'The Google sign-in window was closed.' :
+        code === 'auth/unauthorized-domain' ? 'Google sign-in has not been enabled for this website address.' :
+        'Google sign-in is unavailable. Try again in your browser.');
       setLoginBusy(false);
     }
   }
@@ -402,12 +446,14 @@ export default function App() {
       </div>
     </section> : <>
       {navigation}
-      {screen === 'account' ? <section className="flow-shell" aria-labelledby="account-title">
+      {screen === 'account' ? <section className="flow-shell account-shell" aria-labelledby="account-title">
+        <div className="account-city" aria-hidden="true" />
+        <div className="account-panel surface">
         <header className="flow-header"><h1 id="account-title" tabIndex={-1} ref={heading}>{accountEmail ? 'CIVICORE account' : 'Sign in to CIVICORE'}</h1><p>{accountEmail ?? (authReady ? 'Use your Google account to sign in or create a profile.' : 'Checking your sign-in…')}</p></header>
-        {authReady && <div className="flow-actions account-login"><button type="button" className={googleSignedIn ? 'outline-button' : 'dark-button'} disabled={loginBusy} onClick={changeGoogleLogin}>
-          {loginBusy ? 'Connecting…' : googleSignedIn ? 'Sign out of Google' : 'Continue with Google'}
+        {authReady && <div className="flow-actions account-login"><button type="button" className={accountEmail || profile ? 'outline-button' : 'dark-button'} disabled={loginBusy} onClick={changeGoogleLogin}>
+          {loginBusy ? 'Connecting…' : accountEmail || profile ? 'Sign out' : 'Continue with Google'}
         </button></div>}
-        {accountEmail || profile ? <form className="surface flow-card" onSubmit={updateProfile}>
+        {accountEmail || profile ? <form className="flow-card" onSubmit={updateProfile}>
           <label className="field">Name <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} autoComplete="name" /></label>
           {profile?.role !== 'staff' && <details className="disclosure optional-fields"><summary>Staff access <ChevronDown size={17} /></summary>
             <div className="disclosure-body"><label className="field">Staff invite code <input type="password" value={invite} maxLength={160} onChange={(event) => setInvite(event.target.value)} autoComplete="off" /></label></div>
@@ -415,6 +461,7 @@ export default function App() {
           <div className="flow-actions"><button type="submit" className="dark-button" disabled={profileBusy}>{profile ? 'Save profile' : 'Create profile'}</button></div>
         </form> : null}
         {profileError && <p className="form-error" role="alert">{profileError}</p>}
+        </div>
       </section> : inStaff && profile?.role !== 'staff' ? <section className="flow-shell"><header className="flow-header"><h1 ref={heading} tabIndex={-1}>Staff access</h1><p>Enter a staff invite code in your account to open the dashboard.</p></header><button className="dark-button" onClick={() => navigate('account')}>Open account</button></section> : inReport ? <section className="flow-shell" aria-labelledby="flow-title">
         <button className="text-back" type="button" disabled={pending} onClick={() => navigate(screen === 'location' ? 'home' : 'location')}><ArrowLeft size={17} /> {screen === 'location' ? 'Edit complaint' : 'Back to location'}</button>
         <header className="flow-header">
@@ -543,6 +590,16 @@ export default function App() {
                 </div>
               </form>}
               <label className="field">Team <select value={issue.department} disabled={pending || issue.status === 'Resolved'} onChange={(event) => apply({type:'route',value:event.target.value})}>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
+              {contact && <div className="ward-contact">
+                <h4>Contact the responsible office</h4>
+                <p>{contact.label}</p>
+                <p>{wardLabel(issue.ward)} · Corporation or agency contact</p>
+                <div className="action-row">
+                  <a className="outline-button" href={contact.mailto}>Draft referral email</a>
+                  <a className="outline-button" href={`tel:${contact.phone.length === 10 ? '+91' : ''}${contact.phone}`}>Call {contact.phone}</a>
+                </div>
+                <a className="inline-link" href={contact.source} target="_blank" rel="noreferrer">Official contact directory <ArrowUpRight size={14} /></a>
+              </div>}
               {issue.status !== 'Resolved' && <div className="action-row">
                 {['Submitted','Reopened'].includes(issue.status) && <button disabled={pending} className="dark-button" onClick={() => apply({type:'assign'})}>Assign case <ArrowRight size={16} /></button>}
                 {issue.status !== 'Awaiting details' && <button disabled={pending} className="outline-button" onClick={() => apply({type:'request'})}>Request details</button>}

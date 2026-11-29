@@ -1,0 +1,8 @@
+{
+  "name": "civicore-vercel",
+  "main": "dist/server/index.js",
+  "compatibility_date": "2026-05-15",
+  "assets": {"directory":"public","binding":"ASSETS","run_worker_first":true},
+  "vars": {"PUBLIC_ORIGIN":"https://civicore-zeta.vercel.app"},
+  "d1_databases": [{"binding":"DB","database_name":"civicore-vercel","database_id":"83fd0e00-859c-4ad5-9d78-9c447f47fe3b","migrations_dir":"drizzle"}]
+}
