@@ -162,7 +162,7 @@ export default function App() {
       setCompletionDraft(undefined);
       setInvite('');
       if (account?.email || account?.profile) void refreshCases();
-      if (token && (previous || account?.profile?.role === 'staff' || account?.profile?.team)) {
+      if (token && !(location.hash === '#department' && account?.profile?.team) && (previous || account?.profile?.role === 'staff' || account?.profile?.team)) {
         navigate(account?.profile?.role === 'staff' ? 'Ward dashboard' : account?.profile?.team ? 'department' : 'home');
       }
     }
@@ -535,7 +535,11 @@ export default function App() {
           {view !== 'Budget & tenders' && <button className="outline-button" type="button" disabled={inStaff && (pending || staffLoading)} onClick={() => inStaff ? loadStaff() : refreshCases()}>Refresh</button>}
         </header>
       {inStaff && <div className="staff-bento">
-            <TeamAccess />
+            <TeamAccess accountEmail={accountEmail} onOwnAccessChanged={async open => {
+              const account = await getProfile();
+              setProfile(account.profile);
+              if (open && account.profile?.team) navigate('department');
+            }} />
         <section className="surface"><h2>Ward queue</h2><label className="field">Show <select value={staffFilter} disabled={pending} onChange={(event) => { setStaffFilter(event.target.value); selectIssue(''); }}><option>All reports</option><option>Open</option><option>Resolved</option><option>Follow-up register</option></select></label>
         {staffError && <p role="alert">{staffError}</p>}</section>
         <details className="surface disclosure"><summary>Contractor rankings <ChevronDown size={17} /></summary><div className="disclosure-body"><Suspense fallback={<p>Loading rankings…</p>}><CityLedger staff /></Suspense></div></details>

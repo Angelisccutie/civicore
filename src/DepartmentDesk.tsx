@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { departments, caseId, type CivicCase, type DepartmentWork } from './cases';
 import { wardLabel } from './geo';
 import { uploadPhoto } from './api';
@@ -12,7 +12,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
   return value;
 }
 
-export function TeamAccess() {
+export function TeamAccess({accountEmail,onOwnAccessChanged}:{accountEmail:string|null;onOwnAccessChanged:(open:boolean)=>Promise<void>}) {
   const [message,setMessage] = useState('');
   return <details className="surface disclosure"><summary>Manage department access</summary>
     <form className="disclosure-body" onSubmit={async event => {
@@ -21,6 +21,9 @@ export function TeamAccess() {
       try {
         await request('/api/department-members',Object.fromEntries(data));
         setMessage('Department access updated.');
+        if (String(data.get('email')).toLowerCase() === accountEmail?.toLowerCase()) {
+          await onOwnAccessChanged(Boolean(data.get('department')));
+        }
       } catch (error) { setMessage((error as Error).message); }
     }}>
       <label className="field">Google account email <input name="email" type="email" required /></label>
@@ -42,7 +45,7 @@ export function WorkThread({issue,staff,refresh,approve}:{
   const [busy,setBusy] = useState(false);
   const work = issue.departmentWork;
   return <details className="surface disclosure" open={!staff}>
-    <summary>{work ? 'Department conversation' : 'Assign and notify department'}</summary>
+    <summary>{work ? 'Messages and repair updates' : 'Assign and notify department'}</summary>
     <div className="disclosure-body">
       {work && <><p>{issue.department} · {issue.status === 'Resolved' ? 'Closed' : work.stage}</p>
         <ol className="timeline">{work.messages.map((item,index) => <li key={index}><strong>{item.by}</strong> · {item.text}<time dateTime={item.date}>{new Date(item.date).toLocaleString('en-IN')}</time></li>)}</ol>
@@ -66,7 +69,7 @@ export function WorkThread({issue,staff,refresh,approve}:{
       }}>
         <label className="field">Action <select name="action">
           {!work ? <option value="assign">Assign and notify</option> : <>
-            <option value="message">Send message</option>
+            <option value="message">Reply to case</option>
             {staff && work.stage === 'For review' && <option value="return">Return for more work</option>}
             {!staff && work.stage === 'New' && <option value="acknowledge">Acknowledge assignment</option>}
             {!staff && work.stage !== 'For review' && <option value="submit">Submit repair for review</option>}
@@ -87,12 +90,19 @@ export function DepartmentDesk() {
   const [team,setTeam] = useState(departments[0]);
   const [ward,setWard] = useState('');
   const [selected,setSelected] = useState('');
+  const latestRequest = useRef(0);
   async function refresh() {
-    try { setData(await request(`/api/department-inbox?${new URLSearchParams({department:team})}`)); setError(''); }
-    catch (cause) { setData(undefined); setError((cause as Error).message); }
+    const id = ++latestRequest.current;
+    try {
+      const result = await request<NonNullable<typeof data>>(`/api/department-inbox?${new URLSearchParams({department:team})}`);
+      if (id === latestRequest.current) { setData(result); setError(''); }
+    } catch (cause) {
+      if (id === latestRequest.current) { setData(undefined); setError((cause as Error).message); }
+    }
   }
   useEffect(() => { void refresh(); }, [team]);
-  const cases = data?.cases ?? [];
+  const switching = Boolean(data?.allDepartments && data.department !== team);
+  const cases = switching ? [] : data?.cases ?? [];
   const visible = cases.filter(issue => !ward || wardLabel(issue.ward) === ward);
   const active = visible.find(issue => issue.id === selected);
   return <section className="flow-shell">
@@ -100,17 +110,18 @@ export function DepartmentDesk() {
     <button className="outline-button" onClick={() => void refresh()}>Refresh inbox</button>
     {error && <p role="alert">{error}</p>}
     {data && <>
-      {data.allDepartments && <label className="field">Department <select value={team} onChange={event => {setTeam(event.target.value); setWard(''); setSelected('');}}>{departments.map(item => <option key={item}>{item}</option>)}</select></label>}
+      {data.allDepartments && <label className="field">Department <select value={team} onChange={event => {latestRequest.current++; setTeam(event.target.value); setWard(''); setSelected('');}}>{departments.map(item => <option key={item}>{item}</option>)}</select></label>}
       <label className="field">Ward <select value={ward} onChange={event => setWard(event.target.value)}>
         <option value="">All Bengaluru wards</option>
         {[...new Set(cases.map(issue => wardLabel(issue.ward)))].sort().map(label => <option key={label}>{label}</option>)}
       </select></label>
-      <div className="staff-bento">{['New','In progress','For review','Closed'].map(stage => {
+      {switching && <p role="status">Loading department assignments…</p>}
+      {!switching && <div className="staff-bento">{['New','In progress','For review','Closed'].map(stage => {
         const items = visible.filter(issue => (issue.status === 'Resolved' ? 'Closed' : issue.departmentWork?.stage) === stage);
         return <details key={stage} className="surface disclosure"><summary>{stage} · {items.length}</summary>
-          <div className="disclosure-body queue-list">{items.length ? items.map(issue => <button key={issue.id} onClick={() => setSelected(issue.id)}>{issue.title} · {wardLabel(issue.ward)}</button>) : <p>No cases.</p>}</div>
+          <div className="disclosure-body queue-list">{items.length ? items.map(issue => <button key={issue.id} onClick={() => setSelected(issue.id)}>{issue.title} · {wardLabel(issue.ward)}{issue.departmentWork?.messages.some(message => message.by === 'Staff') && <small> · Staff message</small>}</button>) : <p>No cases.</p>}</div>
         </details>;
-      })}</div>
+      })}</div>}
       {active && <article><h2>{active.title}</h2><p>{caseId(active.id)} · {wardLabel(active.ward)}</p><p>{active.description}</p>
         <p><a className="inline-link" href={`https://www.openstreetmap.org/?mlat=${active.pin.lat}&mlon=${active.pin.lng}#map=18/${active.pin.lat}/${active.pin.lng}`} target="_blank" rel="noreferrer">View report pin</a></p>
         {active.photo && <a className="inline-link" href={active.photo} target="_blank" rel="noreferrer">View report photo</a>}
