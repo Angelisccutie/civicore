@@ -1,6 +1,6 @@
 import { lazy, Suspense, type FormEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, Check, ChevronDown, FileText, MapPin, Menu, UserRound, Pause, Play, Sparkles, Upload, X } from 'lucide-react';
-import { caseId, categories, department, departments, priority, type Action, type Category, type CivicCase } from './cases';
+import { caseId, categories, department, departments, priorityLevels, reviewOutcomes, suggestedPriority, type Action, type Category, type CivicCase, type PriorityLevel, type ReviewOutcome, type StaffCase } from './cases';
 import { distanceMeters, findWard, wardLabel, type Point, type Wards } from './geo';
 import { changeCase, createCase, getCases, getProfile, getStaffCases, saveProfile, syncGoogleSession, uploadPhoto } from './api';
 import { signInGoogle, signOutGoogle, watchGoogleSession } from './google-auth';
@@ -37,6 +37,7 @@ export default function App() {
   const [cases, setCases] = useState<CivicCase[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [requestedScreen, setScreen] = useState<Screen>(() => browserScreen());
+  const navigationVersion = useRef(0);
   const [description, setDescription] = useState('');
   const [title, setTitle] = useState<string>();
   const [pin, setPin] = useState<Point>();
@@ -68,9 +69,15 @@ export default function App() {
   const [profileBusy,setProfileBusy] = useState(false);
   const [name,setName] = useState('');
   const [invite,setInvite] = useState('');
-  const [staffReports,setStaffReports] = useState<CivicCase[]>([]);
+  const [staffReports,setStaffReports] = useState<StaffCase[]>([]);
+  const [staffSelectedId,setStaffSelectedId] = useState('');
+  const [staffLoadedFilter,setStaffLoadedFilter] = useState('');
+  const staffRequest = useRef(0);
+  const staffReportHeading = useRef<HTMLHeadingElement>(null);
   const [staffCursor,setStaffCursor] = useState<string|null>(null);
   const [staffFilter,setStaffFilter] = useState('All reports');
+  const activeStaffFilter = useRef(staffFilter);
+  activeStaffFilter.current = staffFilter;
   const [staffLoading,setStaffLoading] = useState(false);
   const [staffError,setStaffError] = useState('');
   const [completionDraft,setCompletionDraft] = useState<{id:string;url:string}>();
@@ -82,11 +89,11 @@ export default function App() {
 
   const screen = authReady && (accountEmail || profile) ? requestedScreen : 'account';
   const inStaff = screen === 'Ward dashboard';
-  const filteredStaff = staffReports
-    .filter((item) => staffFilter === 'All reports' || (staffFilter === 'Resolved' ? item.status === 'Resolved' : item.status !== 'Resolved'))
-    .sort((a,b) => Number(a.status === 'Resolved') - Number(b.status === 'Resolved') || Number(priority(b).level === 'High') - Number(priority(a).level === 'High'));
-  const available = inStaff ? filteredStaff : cases;
-  const issue = available.find(({id}) => id === selectedId) ?? available[0];
+  const visibleStaffReports = staffLoadedFilter === staffFilter ? staffReports : [];
+  const staffIssue = inStaff ? visibleStaffReports.find(({id}) => id === staffSelectedId) : undefined;
+  const issue = inStaff ? staffIssue : cases.find(({id}) => id === selectedId) ?? cases[0];
+  const suggested = staffIssue && suggestedPriority(staffIssue);
+  const staffPriority = staffIssue?.priorityOverride ?? suggested?.level;
   const suggestion = suggestText(description);
   const category = categoryOverride ?? suggestion.category;
   const hazard = hazardOverride ?? false;
@@ -122,6 +129,9 @@ export default function App() {
       setName(account?.profile?.name ?? '');
       setCases([]);
       setStaffReports([]);
+      setStaffSelectedId('');
+      setStaffLoadedFilter('');
+      setStaffCursor(null);
       setCompletionDraft(undefined);
       setInvite('');
       if (account?.email || account?.profile) void refreshCases();
@@ -140,9 +150,13 @@ export default function App() {
   useEffect(() => {
     setStaffError('');
     if (inStaff && profile?.role === 'staff') void loadStaff();
-  }, [inStaff,profile?.role]);
+  }, [inStaff,profile?.role,staffFilter]);
+  useEffect(() => {
+    if (inStaff && staffSelectedId) staffReportHeading.current?.focus();
+  }, [inStaff,staffSelectedId]);
   useEffect(() => {
     const onPop = () => {
+      navigationVersion.current++;
       setShowMenu(false);
       setScreen(browserScreen(draftState.current.hasDraft,draftState.current.hasPin));
     };
@@ -195,17 +209,21 @@ export default function App() {
 
   async function loadStaff(before?: string) {
     const identity = sessionIdentity.current;
+    const filter = activeStaffFilter.current;
+    const request = ++staffRequest.current;
+    const current = () => staffRequest.current === request && sessionIdentity.current === identity && activeStaffFilter.current === filter;
     setStaffLoading(true);
     setStaffError('');
     try {
-      const page = await getStaffCases(before);
-      if (sessionIdentity.current !== identity) return;
+      const page = await getStaffCases(filter,before);
+      if (!current()) return;
       setStaffReports((current) => before ? [...current,...page.cases.filter((item) => !current.some(({id}) => id === item.id))] : page.cases);
+      setStaffLoadedFilter(filter);
       setStaffCursor(page.next);
     } catch (error) {
-      if (sessionIdentity.current === identity) setStaffError((error as Error).message);
+      if (current()) setStaffError((error as Error).message);
     } finally {
-      if (sessionIdentity.current === identity) setStaffLoading(false);
+      if (current()) setStaffLoading(false);
     }
   }
 
@@ -237,6 +255,7 @@ export default function App() {
   }
 
   function navigate(next: Screen) {
+    navigationVersion.current++;
     setShowMenu(false);
     setScreen(next);
     const hash = hashes[next];
@@ -255,7 +274,8 @@ export default function App() {
   }
 
   function selectIssue(id: string) {
-    setSelectedId(id);
+    if (inStaff) setStaffSelectedId(id);
+    else setSelectedId(id);
     setRepairPhoto(undefined);
     setCaseError('');
   }
@@ -289,9 +309,12 @@ export default function App() {
     if (!pin || !ward || pending) return;
     setPending(true);
     setReportError('');
+    const navigation = navigationVersion.current;
+    const identity = sessionIdentity.current;
     try {
       const photoUrl = photo ? await uploadPhoto(photo) : undefined;
       const issue = await createCase({title:(title ?? suggestion.title).trim(),description:description.trim(),category,pin,hazard,photo:photoUrl});
+      if (sessionIdentity.current !== identity) return;
       setCases((current) => [issue,...current.filter(({id}) => id !== issue.id)]);
       selectIssue(issue.id);
       setDescription('');
@@ -301,7 +324,8 @@ export default function App() {
       choosePhoto(undefined);
       if (fileInput.current) fileInput.current.value = '';
       setPin(undefined);
-      navigate('Resident tracker');
+      if (navigation === navigationVersion.current) navigate(profile?.role === 'staff' ? 'Ward dashboard' : 'Resident tracker');
+      else if (location.hash === hashes['Ward dashboard']) void loadStaff();
       setNotice(`Report ${caseId(issue.id)} saved`);
     } catch (error) { setReportError((error as Error).message); }
     finally { setPending(false); }
@@ -309,13 +333,15 @@ export default function App() {
 
   async function apply(action: Action, image?: File) {
     if (!issue || pending) return;
+    const identity = sessionIdentity.current;
     setPending(true);
     setCaseError('');
     try {
       const operation = image ? {type:'resolve' as const,value:await uploadPhoto(image)} : action;
       const updated = await changeCase(issue,operation);
-      const {reporterEmail,...saved} = updated;
-      setStaffReports((current) => current.map((item) => item.id === saved.id ? saved : item));
+      if (sessionIdentity.current !== identity) return;
+      const {reporterEmail,updateMessage,...saved} = updated;
+      setStaffReports((current) => current.map((item) => item.id === saved.id ? {...saved,duplicateCount:item.duplicateCount} : item));
       setCases((current) => current.map((item) => item.id === saved.id ? saved : item));
       if (action.type === 'resolve') {
         if (reporterEmail) {
@@ -329,8 +355,9 @@ export default function App() {
           setNotice('Case closed. A reporter email is unavailable for this report.');
         }
       }
-      if (action.type !== 'resolve' || reporterEmail) setNotice(updated.timeline.at(-1)?.message ?? 'Case updated');
+      if (action.type !== 'resolve' || reporterEmail) setNotice(updateMessage ?? updated.timeline.at(-1)?.message ?? 'Case updated');
       if (action.type === 'resolve') setRepairPhoto(undefined);
+      if (inStaff) void loadStaff();
     } catch (error) { setCaseError((error as Error).message); }
     finally { setPending(false); }
   }
@@ -430,17 +457,30 @@ export default function App() {
         <button className="text-back" type="button" onClick={() => navigate('home')}><ArrowLeft size={17} /> Home</button>
         <header className="flow-header workspace-header">
           <h1 id="workspace-title" ref={heading} tabIndex={-1}>{view === 'Resident tracker' ? 'My reports' : inStaff ? 'Staff control center' : view}</h1>
-          {view !== 'Budget & tenders' && <button className="outline-button" type="button" onClick={() => inStaff ? loadStaff() : refreshCases()}>Refresh</button>}
+          {view !== 'Budget & tenders' && <button className="outline-button" type="button" disabled={inStaff && (pending || staffLoading)} onClick={() => inStaff ? loadStaff() : refreshCases()}>Refresh</button>}
         </header>
       {inStaff && <div className="staff-bento">
-        <section className="surface"><h2>Report queue</h2><label className="field">Show <select value={staffFilter} onChange={(event) => setStaffFilter(event.target.value)}><option>All reports</option><option>Open</option><option>Resolved</option></select></label>
-        {staffCursor && <button className="outline-button section-action" disabled={staffLoading} onClick={() => loadStaff(staffCursor ?? undefined)}>Load more reports</button>}
+        <section className="surface"><h2>Ward queue</h2><label className="field">Show <select value={staffFilter} disabled={pending} onChange={(event) => { setStaffFilter(event.target.value); selectIssue(''); }}><option>All reports</option><option>Open</option><option>Resolved</option><option>Follow-up register</option></select></label>
         {staffError && <p role="alert">{staffError}</p>}</section>
         <details className="surface disclosure"><summary>Contractor rankings <ChevronDown size={17} /></summary><div className="disclosure-body"><Suspense fallback={<p>Loading rankings…</p>}><CityLedger staff /></Suspense></div></details>
       </div>}
       {caseError && view !== 'Budget & tenders' && <p className="form-error" role="alert">{caseError}</p>}
 
-      {view === 'Budget & tenders' ? <Suspense fallback={<p role="status">Loading budget…</p>}><CityLedger /></Suspense> : !issue ? <div className="surface empty">
+      {inStaff && <section className="surface queue staff-queue" aria-labelledby="queue-title">
+        <div className="case-header"><h2 id="queue-title">{staffFilter === 'Follow-up register' ? 'Follow-up register' : 'Submitted reports'}</h2></div>
+        {staffLoading && !visibleStaffReports.length && <p role="status">Loading reports…</p>}
+        {!staffLoading && !staffError && !visibleStaffReports.length && <p>No reports in this view.</p>}
+        <div className="queue-list">{visibleStaffReports.map((item) => {
+          const level = item.priorityOverride ?? suggestedPriority(item).level;
+          return <button type="button" key={item.id} disabled={pending} aria-current={item.id === staffIssue?.id ? 'true' : undefined} onClick={() => selectIssue(item.id)}>
+            <span><strong>{item.title}</strong><small>{caseId(item.id)} · {wardLabel(item.ward)} · {item.status}{item.followUp ? ` · ${item.reviewOutcome}` : ''}</small></span>
+            <span className={`status ${level === 'Critical' ? 'status-high' : ''}`}>{level}</span>
+          </button>;
+        })}</div>
+        {staffLoadedFilter === staffFilter && staffCursor && <button className="outline-button section-action" disabled={staffLoading || pending} onClick={() => loadStaff(staffCursor)}>Load more reports</button>}
+      </section>}
+
+      {view === 'Budget & tenders' ? <Suspense fallback={<p role="status">Loading budget…</p>}><CityLedger /></Suspense> : !issue ? inStaff ? null : <div className="surface empty">
         <MapPin size={25} /><h3>{(inStaff ? staffLoading : loadingCases) ? 'Loading saved reports…' : 'No reports to show yet'}</h3>
         <p>{(inStaff ? staffLoading : loadingCases) ? 'Checking the report database.' : inStaff ? 'Reports that match the selected filter will appear here.' : 'Start by describing a Bengaluru civic issue and selecting the location.'}</p>
         {!inStaff && !loadingCases && <button className="dark-button" onClick={() => navigate('home')}>Report an issue <ArrowRight size={16} /></button>}
@@ -450,23 +490,22 @@ export default function App() {
             {cases.map((item) => <option value={item.id} key={item.id}>{item.title} · {caseId(item.id)}</option>)}
           </select>
         </label>}
-        {view === 'Ward dashboard' && <details className="surface disclosure queue">
-          <summary>Ward queue <span className="status">{filteredStaff.filter(({status}) => status !== 'Resolved').length} open</span><ChevronDown size={17} /></summary>
-          <div className="disclosure-body queue-list">{filteredStaff.map((item) => <button type="button" key={item.id} aria-current={item.id === issue.id ? 'true' : undefined} onClick={() => selectIssue(item.id)}>
-            <span><strong>{item.title}</strong><small>{wardLabel(item.ward)} · {item.status}</small></span><span className={`status ${priority(item).level === 'High' ? 'status-high' : ''}`}>{priority(item).level}</span>
-          </button>)}</div>
-        </details>}
         <div className="tracker-stack" key={issue.id}>
           <article className="surface tracker-summary">
-            <div className="case-header"><div><p className="eyebrow">{caseId(issue.id)} · {issue.category}</p><h2>{issue.title}</h2></div><span className="status">{issue.status}</span></div>
+            <div className="case-header"><div><p className="eyebrow">{caseId(issue.id)} · {issue.category}</p><h2 ref={inStaff ? staffReportHeading : undefined} tabIndex={inStaff ? -1 : undefined}>{issue.title}</h2></div><span className="status">{issue.status}</span></div>
             <p className="tracker-ward"><MapPin size={16} /> {wardLabel(issue.ward)}</p>
             <p className="latest-update"><strong>Latest update</strong><span>{issue.timeline.at(-1)?.message}</span></p>
           </article>
-          <details className="surface disclosure">
+          <details className="surface disclosure" open={inStaff || undefined}>
             <summary>Report details <ChevronDown size={17} /></summary>
             <div className="disclosure-body">
               <p className="case-description">{issue.description}</p>
               <dl className="case-metadata"><div><dt>Ward</dt><dd>{wardLabel(issue.ward)}</dd></div><div><dt>Suggested team</dt><dd>{issue.department}</dd></div></dl>
+              {inStaff && <dl className="case-metadata">
+                <div><dt>Submitted</dt><dd><time dateTime={issue.createdAt}>{showDate.format(new Date(issue.createdAt))} IST</time></dd></div>
+                <div><dt>Safety hazard reported</dt><dd>{issue.hazard ? 'Yes' : 'No'}</dd></div>
+                <div><dt>Location pin</dt><dd><a className="inline-link" target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${issue.pin.lat}&mlon=${issue.pin.lng}#map=18/${issue.pin.lat}/${issue.pin.lng}`}>{issue.pin.lat.toFixed(5)}, {issue.pin.lng.toFixed(5)} <ArrowUpRight size={14}/></a></dd></div>
+              </dl>}
               {issue.photo && <figure className="evidence"><img src={issue.photo} alt="Resident’s submitted evidence" loading="lazy" /><figcaption>Report photo</figcaption></figure>}
               {issue.repairPhoto && <figure className="evidence"><img src={issue.repairPhoto} alt="Repair completion evidence" loading="lazy" /><figcaption>Most recent completion photo</figcaption></figure>}
             </div>
@@ -484,9 +523,25 @@ export default function App() {
             <button className="dark-button section-action" disabled={pending}>Send details</button>
           </form>}
           {!inStaff && issue.status === 'Resolved' && <button className="outline-button" disabled={pending} onClick={() => apply({type:'reopen'})}>Reopen report</button>}
-          {view === 'Ward dashboard' && <article className="surface">
-              <div className="case-header"><h3>Ward actions</h3><span className={`status ${priority(issue).level === 'High' ? 'status-high' : ''}`}>{priority(issue).level} priority</span></div>
-              <p>{priority(issue).reason}. This queue is internal to CIVICORE.</p>
+          {staffIssue && suggested && <article className="surface">
+              <div className="case-header"><h3>Ward actions</h3><span className={`status ${staffPriority === 'Critical' ? 'status-high' : ''}`}>{staffPriority} priority</span></div>
+              <p>Suggested priority is {suggested.level.toLowerCase()}. {suggested.reason}.</p>
+              <p>Nearby matching reports from distinct accounts within 75 m: {staffIssue.duplicateCount}.</p>
+              <label className="field">Priority <select value={staffIssue.priorityOverride ?? 'Suggested'} disabled={pending} onChange={(event) => void apply({type:'priority',value:event.target.value as PriorityLevel | 'Suggested'})}>
+                <option value="Suggested">Use suggested priority</option>{priorityLevels.map((item) => <option key={item}>{item}</option>)}
+              </select></label>
+              {issue.status !== 'Resolved' && <form className="repair-actions" onSubmit={(event) => {
+                event.preventDefault();
+                const value = new FormData(event.currentTarget).get('review');
+                if (value) void apply({type:'review',value:value as ReviewOutcome});
+              }}>
+                <label className="field">Review finding <select key={staffIssue.reviewOutcome} name="review" defaultValue={staffIssue.reviewOutcome ?? ''} required disabled={pending}>
+                  <option value="" disabled>Select finding</option>{reviewOutcomes.map((item) => <option key={item}>{item}</option>)}
+                </select></label>
+                <div className="action-row"><button className="dark-button" disabled={pending}>{staffIssue.followUp ? 'Update follow-up finding' : 'Add to follow-up register'}</button>
+                  {staffIssue.followUp && <button type="button" className="outline-button" disabled={pending} onClick={() => void apply({type:'clear-follow-up'})}>Remove from follow-up</button>}
+                </div>
+              </form>}
               <label className="field">Team <select value={issue.department} disabled={pending || issue.status === 'Resolved'} onChange={(event) => apply({type:'route',value:event.target.value})}>{departments.map((item) => <option key={item}>{item}</option>)}</select></label>
               {issue.status !== 'Resolved' && <div className="action-row">
                 {['Submitted','Reopened'].includes(issue.status) && <button disabled={pending} className="dark-button" onClick={() => apply({type:'assign'})}>Assign case <ArrowRight size={16} /></button>}

@@ -1,4 +1,4 @@
-import type { Action, CivicCase, Draft } from './cases';
+import type { Action, CivicCase, Draft, StaffCase } from './cases';
 import type { Tender } from './tenders';
 import type { Profile } from './profiles';
 
@@ -17,11 +17,11 @@ export async function syncGoogleSession(token: string|null) {
   if (!response.ok) throw new Error((await response.json()).error || 'Unable to update your sign-in.');
 }
 export const saveProfile = (name:string,invite:string) => json<Profile>('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,invite})});
-export const getStaffCases = (before?:string) => json<{cases:CivicCase[];next:string|null}>(`/api/staff/reports${before ? `?before=${encodeURIComponent(before)}` : ''}`);
+export const getStaffCases = (filter:string,before?:string) => json<{cases:StaffCase[];next:string|null}>(`/api/staff/reports?${new URLSearchParams({filter,...(before ? {before} : {})})}`);
 export const getCases = () => json<CivicCase[]>('/api/reports');
 export const getTenderRecords = () => json<Tender[]>('/api/tender-projects');
 export const createCase = (draft: Draft) => json<CivicCase>('/api/reports', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(draft)});
-export const changeCase = (issue: CivicCase, action: Action) => json<CivicCase & {reporterEmail?:string|null}>(`/api/reports/${issue.id}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...action,version:issue.version})});
+export const changeCase = (issue: CivicCase, action: Action) => json<Omit<StaffCase,'duplicateCount'> & {reporterEmail?:string|null;updateMessage?:string}>(`/api/reports/${issue.id}`, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...action,version:issue.version})});
 
 export async function uploadPhoto(file: File) {
   if (file.size > 20 * 1024 * 1024) throw new Error('Choose a photo smaller than 20 MB.');

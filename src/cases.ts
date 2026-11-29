@@ -9,22 +9,35 @@ export const department: Record<Category, string> = {
 export const departments = Object.values(department);
 export type Status = 'Submitted' | 'Awaiting details' | 'Assigned' | 'Resolved' | 'Reopened';
 export type Event = { date: string; message: string };
+export const priorityLevels = ['Low', 'Moderate', 'Critical'] as const;
+export type PriorityLevel = typeof priorityLevels[number];
+export const reviewOutcomes = ['Potentially misleading', 'Needs review', 'Critical'] as const;
+export type ReviewOutcome = typeof reviewOutcomes[number];
 export type Draft = { title: string; description: string; pin: Point; category: Category; hazard: boolean; photo?: string };
 export type CivicCase = Draft & {
   id: string; createdAt: string; version: number; ward: WardInfo;
   department: string; status: Status; timeline: Event[]; confirmations: number;
   escalated: boolean; repairPhoto?: string; reopened: number;
 };
+export type StaffCase = CivicCase & {
+  duplicateCount: number;
+  priorityOverride?: PriorityLevel;
+  reviewOutcome?: ReviewOutcome;
+  followUp?: boolean;
+};
 export type Action =
   | { type: 'confirm' | 'request' | 'escalate' | 'reopen' | 'assign' }
-  | { type: 'route' | 'details' | 'resolve'; value: string };
+  | { type: 'route' | 'details' | 'resolve'; value: string }
+  | { type: 'priority'; value: PriorityLevel | 'Suggested' }
+  | { type: 'review'; value: ReviewOutcome }
+  | { type: 'clear-follow-up' };
 
-export function priority(issue: CivicCase) {
-  if (issue.hazard) return { level: 'High', score: 4, reason: 'Safety hazard flagged by a resident' };
-  if (issue.escalated) return { level: 'High', score: 3, reason: 'Escalated during review' };
-  if (issue.confirmations >= 2) return { level: 'High', score: 2, reason: 'Additional confirmations from the prototype' };
-  if (issue.confirmations === 1) return { level: 'Raised', score: 1, reason: 'One additional confirmation' };
-  return { level: 'Normal', score: 0, reason: 'One report received' };
+export function suggestedPriority(issue: StaffCase): {level: PriorityLevel; reason: string} {
+  if (issue.hazard) return {level:'Critical',reason:'Safety hazard flagged by a reporter'};
+  if (issue.reviewOutcome === 'Critical' || issue.escalated) return {level:'Critical',reason:'Flagged during staff review'};
+  if (issue.duplicateCount >= 2) return {level:'Critical',reason:`${issue.duplicateCount} nearby matching reporters`};
+  if (issue.duplicateCount === 1) return {level:'Moderate',reason:'One nearby matching reporter'};
+  return {level:'Low',reason:'No nearby matching reports from other accounts'};
 }
 
 export const caseId = (id: string) => `BLR-${id.slice(0,8).toUpperCase()}`;

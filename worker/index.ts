@@ -1,4 +1,4 @@
-import { categories, department, departments, type Action, type CivicCase, type Draft } from '../src/cases';
+import { categories, department, departments, priorityLevels, reviewOutcomes, type Action, type CivicCase, type Draft, type StaffCase } from '../src/cases';
 import { findWard, type Point, type Wards } from '../src/geo';
 import type { Tender } from '../src/tenders';
 import type { Profile } from '../src/profiles';
@@ -16,7 +16,9 @@ const response = (payload: unknown, status = 200) => Response.json(payload, {sta
 const bad = (error:string, status = 400) => response({error},status);
 const now = () => new Date().toISOString();
 const bounded = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
-const fromRow = (row: Row): CivicCase => ({...JSON.parse(row.document),id:row.id,createdAt:row.created_at,version:row.version});
+type StoredCase = Omit<StaffCase,'duplicateCount'>;
+const fromRow = (row: Row): StoredCase => ({...JSON.parse(row.document),id:row.id,createdAt:row.created_at,version:row.version});
+function residentCase({priorityOverride,reviewOutcome,followUp,...issue}: StoredCase): CivicCase { return issue; }
 const hasPhoto = (url: unknown, owner: string, env: Env) => typeof url === 'string' && photoPath.test(url) &&
   env.BUCKET.head(`${owner}/${url.slice('/api/photos/'.length)}`);
 
@@ -47,8 +49,21 @@ async function tenderRecords(request: Request, env: Env, owner: string) {
   return response(results.map(({document}) => JSON.parse(document) as Tender));
 }
 
-function transition(issue: CivicCase, action: Action): string | undefined {
+function transition(issue: StoredCase, action: Action): string | undefined {
   switch (action.type) {
+    case 'priority':
+      if (action.value !== 'Suggested' && !priorityLevels.includes(action.value)) return;
+      issue.priorityOverride = action.value === 'Suggested' ? undefined : action.value;
+      return 'Priority updated';
+    case 'review':
+      if (issue.status === 'Resolved' || !reviewOutcomes.includes(action.value)) return;
+      issue.reviewOutcome = action.value;
+      issue.followUp = true;
+      return 'Review saved to the follow-up register';
+    case 'clear-follow-up':
+      if (!issue.followUp) return;
+      issue.followUp = false;
+      return 'Removed from the follow-up register';
     case 'confirm':
       if (issue.status === 'Resolved' || issue.confirmations >= 2) return;
       issue.confirmations++;
@@ -77,6 +92,7 @@ function transition(issue: CivicCase, action: Action): string | undefined {
       if (issue.status !== 'Assigned' || typeof action.value !== 'string' || !photoPath.test(action.value)) return;
       issue.status = 'Resolved';
       issue.repairPhoto = action.value;
+      issue.followUp = false;
       return 'Completion photo posted and the case was resolved';
     case 'reopen':
       if (issue.status !== 'Resolved') return;
@@ -147,11 +163,38 @@ async function api(request: Request, env: Env, path: string) {
   }
   if (path === '/api/staff/reports' && request.method === 'GET') {
     if (!staff) return bad('Staff access required.',403);
-    const before = new URL(request.url).searchParams.get('before');
-    const {results} = before
-      ? await env.DB.prepare('SELECT owner,id,created_at,version,document FROM reports WHERE id IN (SELECT id FROM reports WHERE (created_at,id)<(SELECT created_at,id FROM reports WHERE id=?) ORDER BY created_at DESC,id DESC LIMIT 100) ORDER BY created_at DESC,id DESC').bind(before).all<Row>()
-      : await env.DB.prepare('SELECT owner,id,created_at,version,document FROM reports ORDER BY created_at DESC,id DESC LIMIT 100').all<Row>();
-    return response({cases:results.map(fromRow),next:results.length === 100 ? results.at(-1)?.id : null});
+    const {searchParams} = new URL(request.url);
+    const before = searchParams.get('before');
+    const filter = searchParams.get('filter') ?? 'All reports';
+    if (!['All reports','Open','Resolved','Follow-up register'].includes(filter)) return bad('Invalid queue filter.');
+    // Approximate metres per degree at Bengaluru's latitude for the 75 m match radius.
+    const {results} = await env.DB.prepare(`WITH matches AS MATERIALIZED (
+      SELECT r.*, (SELECT COUNT(DISTINCT d.owner) FROM reports d
+        WHERE d.owner <> r.owner AND d.id <> r.id
+          AND json_extract(d.document,'$.status') <> 'Resolved'
+          AND json_extract(d.document,'$.category') = json_extract(r.document,'$.category')
+          AND json_extract(r.document,'$.category') <> 'Other'
+          AND json_extract(d.document,'$.pin.lat') BETWEEN json_extract(r.document,'$.pin.lat') - 0.000675 AND json_extract(r.document,'$.pin.lat') + 0.000675
+          AND (
+            (json_extract(d.document,'$.pin.lat') - json_extract(r.document,'$.pin.lat')) * (json_extract(d.document,'$.pin.lat') - json_extract(r.document,'$.pin.lat')) * 12364328025
+            + (json_extract(d.document,'$.pin.lng') - json_extract(r.document,'$.pin.lng')) * (json_extract(d.document,'$.pin.lng') - json_extract(r.document,'$.pin.lng')) * 11728890000
+          ) <= 75 * 75
+      ) AS duplicates FROM reports r
+    ), ranked AS (
+      SELECT *, ROW_NUMBER() OVER (ORDER BY json_extract(document,'$.status') = 'Resolved',
+        CASE json_extract(document,'$.priorityOverride')
+          WHEN 'Critical' THEN 2 WHEN 'Moderate' THEN 1 WHEN 'Low' THEN 0
+          ELSE CASE WHEN duplicates >= 2 OR json_extract(document,'$.hazard') = 1 OR json_extract(document,'$.escalated') = 1 OR json_extract(document,'$.reviewOutcome') = 'Critical' THEN 2
+            WHEN duplicates = 1 THEN 1 ELSE 0 END
+        END DESC, duplicates DESC, created_at DESC, id DESC) AS position
+      FROM matches WHERE ?1 = 'All reports'
+        OR (?1 = 'Open' AND json_extract(document,'$.status') <> 'Resolved')
+        OR (?1 = 'Resolved' AND json_extract(document,'$.status') = 'Resolved')
+        OR (?1 = 'Follow-up register' AND json_extract(document,'$.followUp') = 1 AND json_extract(document,'$.status') <> 'Resolved')
+    ) SELECT * FROM ranked WHERE position > COALESCE((SELECT position FROM ranked WHERE id = ?2),0)
+      ORDER BY position LIMIT 101`).bind(filter,before ?? '').all<Row & {duplicates:number}>();
+    const cases: StaffCase[] = results.slice(0,100).map((row) => ({...fromRow(row),duplicateCount:row.duplicates}));
+    return response({cases,next:results.length > 100 ? cases.at(-1)?.id : null});
   }
   if (path === '/api/tender-projects') return staff ? tenderRecords(request,env,owner) : bad('Staff access required.',403);
 
@@ -177,7 +220,7 @@ async function api(request: Request, env: Env, path: string) {
   }
   if (path === '/api/reports' && request.method === 'GET') {
     const {results} = await env.DB.prepare('SELECT id, created_at, version, document FROM reports WHERE owner = ? ORDER BY created_at DESC LIMIT 250').bind(owner).all<Row>();
-    return response(results.map(fromRow));
+    return response(results.map((row) => residentCase(fromRow(row))));
   }
   if (path === '/api/reports' && request.method === 'POST') {
     const body = await parse(request) as Partial<Draft>;
@@ -217,14 +260,16 @@ async function api(request: Request, env: Env, path: string) {
       if (!photo) return bad('Upload a completion photo first.');
       await env.BUCKET.put(`${row.owner}/${key}`,await new Response(photo.body).arrayBuffer(),{httpMetadata:{contentType:'image/jpeg'}});
     }
-    issue.timeline.push({date:now(),message});
+    const internal = ['priority','review','clear-follow-up'].includes(String(body.type));
+    if (!internal) issue.timeline.push({date:now(),message});
     const {id: caseID, createdAt, version, ...document} = issue;
     const result = await env.DB.prepare('UPDATE reports SET document=?,version=version+1 WHERE owner=? AND id=? AND version=?').bind(JSON.stringify(document),row.owner,caseID,version).run();
     if (!result.meta.changes) return bad('The case changed. Refresh and try again.',409);
     const reporter = body.type === 'resolve'
       ? await env.DB.prepare('SELECT email FROM profiles WHERE id=?').bind(row.owner).first<{email:string|null}>()
       : null;
-    return response({...document,id:caseID,createdAt,version:version+1,reporterEmail:reporter?.email ?? null});
+    const saved = {...document,id:caseID,createdAt,version:version+1};
+    return response(staff ? {...saved,reporterEmail:reporter?.email ?? null,updateMessage:message} : residentCase(saved));
   }
   return bad('Not found.',404);
 }

@@ -645,4 +645,7 @@ svg { flex-shrink: 0; }
 .staff-bento h2 { margin:0; font-size:20px; font-weight:650; }
 .staff-bento > .surface:not(.disclosure) { padding:15px 17px; }
 .staff-bento details[open] { grid-column:1/-1; }
+.staff-queue { margin-bottom:14px; }
+.staff-queue h2 { margin:0; font-size:20px; font-weight:650; }
+.staff-queue .queue-list { max-height:26rem; overflow:auto; }
 @media (max-width:550px) { .staff-bento { grid-template-columns:1fr; } }
