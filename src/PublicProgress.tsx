@@ -5,8 +5,27 @@ type Department = { name: string; total: number; resolved: number; oldestOpen: s
 type Progress = { departments: Department[]; backlog: {department:string; category:string; count:number; oldest:string}[]; contributors: {name:string|null; submitted:number; verified:number}[] };
 const daysOpen = (date: string) => Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 86400000));
 
+const demoDate = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
+const demoProgress: Progress = {
+  departments: [
+    {name:'Sample streetlight team', total:24, resolved:16, oldestOpen:demoDate(150)},
+    {name:'Sample roads team', total:32, resolved:28, oldestOpen:demoDate(26)},
+    {name:'Sample sanitation team', total:30, resolved:29, oldestOpen:demoDate(8)},
+  ],
+  backlog: [
+    {department:'Sample streetlight team', category:'Streetlight faults', count:8, oldest:demoDate(150)},
+    {department:'Sample roads team', category:'Potholes', count:4, oldest:demoDate(26)},
+    {department:'Sample sanitation team', category:'Waste collection', count:1, oldest:demoDate(8)},
+  ],
+  contributors: [
+    {name:'Demo contributor 1', submitted:18, verified:15},
+    {name:'Demo contributor 2', submitted:12, verified:9},
+    {name:'Demo contributor 3', submitted:7, verified:6},
+  ],
+};
+
 export function PublicProgress() {
-  const [data, setData] = useState<Progress>();
+  const [live, setData] = useState<Progress>();
   const [failed, setFailed] = useState(false);
   const [tab, setTab] = useState<'quick'|'backlog'|'contributors'>('backlog');
   useEffect(() => {
@@ -17,6 +36,9 @@ export function PublicProgress() {
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, []);
+  const isDemo = Boolean(live && (tab === 'contributors' ? !live.contributors.length
+    : !live.departments.some(d => tab === 'quick' ? d.resolved > 0 : d.oldestOpen)));
+  const data = isDemo ? demoProgress : live;
   const ranked = [...(data?.departments ?? [])].filter(d => tab === 'quick' ? d.resolved > 0 : d.oldestOpen)
     .sort((a,b) => tab === 'quick'
       ? b.resolved / b.total - a.resolved / a.total || b.resolved - a.resolved
@@ -31,6 +53,7 @@ export function PublicProgress() {
     </div>
     {failed ? <p role="alert">Could not load public progress. Refresh to try again.</p> : !data ? <p role="status">Loading progress…</p> :
       <div className="surface progress-board">
+        {isDemo && <p className="report-ward"><strong>Demo data</strong> · Fictional examples shown until live data qualifies for this ranking.</p>}
         {tab === 'contributors' ? <>
           <p>Ranked by resolved reports. Contributors choose whether to show their name. Staff record a completion photo when resolving a report.</p>
           <ol>{data.contributors.map((entry,i) => <li key={i}><strong>{entry.name ?? 'Anonymous contributor'}</strong><span>{entry.verified} resolved · {entry.submitted} submitted</span></li>)}</ol>
@@ -45,6 +68,7 @@ export function PublicProgress() {
           {!ranked.length && <p>No reports qualify for this ranking yet.</p>}
         </>}
       </div>}
+    <p className="leaderboard-choice-hint"><a className="inline-link" href="https://site.bbmp.gov.in/departmentwebsites/BBMPIT/mobileapps.html" target="_blank" rel="noreferrer">Official Bengaluru reporting service · Sahaaya 2.0</a></p>
   </section>;
 }
 
@@ -56,7 +80,7 @@ const badges = [
   {threshold:100, title:'Bengaluru Centurion', color:'#e4bd68', icon:Crown, mark:'✷'},
 ];
 
-export function CivicBadges({count}:{count:number}) {
+export function CivicBadges({count,demo = false}:{count:number; demo?:boolean}) {
   const [message,setMessage] = useState('');
   async function share(badge: typeof badges[number]) {
     setMessage('');
@@ -94,9 +118,9 @@ export function CivicBadges({count}:{count:number}) {
       ctx.font = 'bold 61px system-ui';
       ctx.fillText(badge.title,540,690,880);
       ctx.font = '36px system-ui';
-      ctx.fillText(`${badge.threshold}+ civic reports submitted`,540,775);
+      ctx.fillText(count < badge.threshold ? `${badge.threshold}-report milestone preview` : `${badge.threshold}+ civic reports submitted`,540,775);
       ctx.font = '30px system-ui';
-      ctx.fillText('civicore-zeta.vercel.app',540,923);
+      ctx.fillText(count < badge.threshold ? 'CIVICORE DEMO BADGE' : 'civicore-zeta.vercel.app',540,923);
       const blob = await new Promise<Blob>((resolve,reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('Image unavailable'))));
       const file = new File([blob],`civicore-${badge.threshold}.png`,{type:'image/png'});
       if (navigator.canShare?.({files:[file]})) {
@@ -118,7 +142,7 @@ export function CivicBadges({count}:{count:number}) {
       {badges.map(badge => <div className="civic-badge" key={badge.threshold}>
         <span className="badge-mark" style={{background:badge.color}}><badge.icon size={20} /></span>
         <span><strong>{badge.title}</strong><small>{badge.threshold} {badge.threshold === 1 ? 'report' : 'reports'}</small></span>
-        {count >= badge.threshold && <button type="button" className="outline-button" onClick={() => void share(badge)}>Share</button>}
+        {(count >= badge.threshold || demo) && <button type="button" className="outline-button" onClick={() => void share(badge)}>{count >= badge.threshold ? 'Share' : 'Share demo'}</button>}
       </div>)}
       {message && <p role="status">{message}</p>}
     </div>

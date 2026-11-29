@@ -484,7 +484,7 @@ export default function App() {
           </details>}
           <div className="flow-actions"><button type="submit" className="dark-button" disabled={profileBusy}>{profile ? 'Save profile' : 'Create profile'}</button></div>
         </form> : null}
-        {(accountEmail || profile) && <CivicBadges count={cases.length} />}
+        {(accountEmail || profile) && <CivicBadges count={cases.length} demo={profile?.demoBadges} />}
         {profileError && <p className="form-error" role="alert">{profileError}</p>}
         </div>
       </section> : inStaff && profile?.role !== 'staff' ? <section className="flow-shell"><header className="flow-header"><h1 ref={heading} tabIndex={-1}>Staff access</h1><p>Enter a staff invite code in your account to open the dashboard.</p></header><button className="dark-button" onClick={() => navigate('account')}>Open account</button></section> : inReport ? <section className="flow-shell" aria-labelledby="flow-title">

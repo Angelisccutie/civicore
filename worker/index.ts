@@ -6,7 +6,7 @@ import { googleSessionCookie, readGoogleSession, verifyGoogleToken } from './goo
 
 type Statement = {bind: (...values: (string|number|ArrayBuffer)[]) => Statement; first: <T>() => Promise<T|null>; all: <T>() => Promise<{results:T[]}>; run: () => Promise<{meta:{changes:number}}>};
 type Bucket = {put: (key:string, body:ArrayBuffer, options:object) => Promise<unknown>; get: (key:string) => Promise<null|{body:ReadableStream}>; head: (key:string) => Promise<unknown|null>};
-type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET?: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string; PUBLIC_ORIGIN?: string; STAFF_INVITE_CODE?: string; DEMO_STAFF_OWNER_EMAIL?: string };
+type Env = { DB: {prepare: (sql:string)=>Statement}; BUCKET?: Bucket; ASSETS: {fetch:(request:Request)=>Promise<Response>}; LOCAL_DEV?: string; PUBLIC_ORIGIN?: string; STAFF_INVITE_CODE?: string; DEMO_STAFF_OWNER_EMAIL?: string; DEMO_BADGE_EMAILS?: string };
 type Row = { owner:string; id:string; created_at:string; version:number; document:string };
 let wards: Promise<Wards> | undefined;
 const maxPhoto = 950000;
@@ -191,7 +191,8 @@ async function api(request: Request, env: Env, path: string) {
   const email = google?.email ?? nativeEmail;
   const profile = await env.DB.prepare('SELECT name,email,role,contributor_visibility AS contributorVisibility FROM profiles WHERE id=?').bind(owner).first<Profile>();
   const staff = profile?.role === 'staff';
-  if (path === '/api/profile' && request.method === 'GET') return response({profile,email});
+  const demoBadges = Boolean(google && env.DEMO_BADGE_EMAILS?.split(',').includes(google.email.toLowerCase()));
+  if (path === '/api/profile' && request.method === 'GET') return response({profile:profile && {...profile,demoBadges},email});
   if (path === '/api/profile' && request.method === 'POST') {
     const body = await parse(request);
     if (!bounded(body.name,100)) return bad('Enter your name.');
@@ -215,7 +216,7 @@ async function api(request: Request, env: Env, path: string) {
       return bad('Choose how your name appears in public rankings.');
     }
     await env.DB.prepare("INSERT INTO profiles (id,name,email,role,contributor_visibility) VALUES (?,?,NULLIF(?,''),?,NULLIF(?,'')) ON CONFLICT (id) DO UPDATE SET name=excluded.name,email=COALESCE(excluded.email,profiles.email),role=CASE WHEN excluded.role='staff' THEN 'staff' ELSE profiles.role END,contributor_visibility=COALESCE(excluded.contributor_visibility,profiles.contributor_visibility)").bind(owner,name,email ?? '',role,visibility ?? '').run();
-    return response({name,email:email ?? profile?.email ?? null,role,contributorVisibility:visibility ?? profile?.contributorVisibility ?? null});
+    return response({name,email:email ?? profile?.email ?? null,role,demoBadges,contributorVisibility:visibility ?? profile?.contributorVisibility ?? null});
   }
   if (path === '/api/staff/reports' && request.method === 'GET') {
     if (!staff) return bad('Staff access required.',403);
